@@ -7,6 +7,7 @@ in PDH-CSV format esxtop batch exports.
 
 import csv
 import re
+import sys
 from collections import OrderedDict
 from datetime import datetime
 from typing import (
@@ -373,6 +374,7 @@ def extract_multiple_columns(
     header: Optional[List[str]] = None
     first_data_row: Optional[List[str]] = None
     samples = 0
+    short_rows = 0
 
     try:
         with open(filename, newline='', encoding='utf-8-sig') as csvfile:
@@ -384,10 +386,15 @@ def extract_multiple_columns(
                     # scanned below, so a headerless file loses no sample.
                     header = row
                     _check_columns(header, column_indices)
-                elif first_data_row is None and row:
-                    first_data_row = row
+                else:
+                    if first_data_row is None and row:
+                        first_data_row = row
+                    # A truncated row is kept (missing cells become None) but
+                    # must be reported rather than turned into NaN silently.
+                    if row and len(row) < len(header):
+                        short_rows += 1
 
-                # Look for timestamp in any column
+                # Look for timestamp in any column; column 0 is tried first.
                 timestamp = _find_timestamp(row)
                 if timestamp is None:
                     continue
@@ -410,6 +417,14 @@ def extract_multiple_columns(
 
     if samples == 0:
         raise _no_samples_error(filename, first_data_row)
+
+    if short_rows:
+        print(
+            f"Warning: {short_rows} data row(s) in '{filename}' are shorter "
+            f"than the header ({len(header)} columns); missing cells were "
+            f"recorded as missing values.",
+            file=sys.stderr,
+        )
 
     return time_series_map
 
