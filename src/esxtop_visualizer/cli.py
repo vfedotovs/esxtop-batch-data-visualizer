@@ -13,6 +13,7 @@ Subcommands (plan.md PM-C.1)::
                         [--format png|svg] [--size WxH] [--no-reference-lines] [--show]
                                                   extract one column and chart it
     esxtop-viz all      CAPTURE.csv [RUN_DIR] [--no-charts] [--lines N]
+                        [--only KIND=PATTERN] [--exclude KIND=PATTERN]
                         [--format png|svg] [--size WxH]
                                                   stats and charts for every category
     (stats, all) [--percentiles] [--thresholds|--warn-ms N --crit-ms N] [--export csv,json]
@@ -32,6 +33,10 @@ directory (layout: :mod:`esxtop_visualizer.report`): ``RUN_DIR``, else
 ``$ESXTOP_RUN_DIR``, else ``<capture>_report_<YYYYmmdd-HHMMSS>`` in the current
 directory, created on the first write. ``--top N`` (or ``$ESXTOP_REPORT_TOP``,
 default 20, 0 = all) sets how many per-instance files each category gets.
+``all`` also honours ``--only`` / ``--exclude KIND=PATTERN`` (KIND is vm,
+vmdk, device or category; PATTERN is a name or glob) to restrict the run;
+a filter that matches nothing exits 2 with the closest names and writes
+nothing.
 ``chart`` writes ``col_N.data`` and the chart (PNG by default, SVG with
 ``--format svg``) into ``--output-dir`` (default: .). ``--size WxH`` or
 ``--width``/``--height`` set the figure size in inches (default 12x6).
@@ -63,6 +68,8 @@ from typing import List, Optional
 from . import describe as lib
 from . import stats_export
 from .extractor import NoSamplesError, extract_and_save
+from .filters import (add_filter_arguments, filters_from_args, resolve_selection,
+                      selected_sources)
 from .load import debug_enabled
 from .parser import (
     discover_vmdk_categories,
@@ -127,12 +134,13 @@ def _cmd_stats(args) -> int:
     failed = False
     reports = {"vm": ["describe"], "pdisk": ["describe-pdisk"],
                "both": ["describe", "describe-pdisk"]}[args.scope]
-    lib.plan_report_columns(_load(args), reports)
+    selection = getattr(args, "selection", None)
+    lib.plan_report_columns(_load(args), reports, selection=selection)
     if args.scope in ("vm", "both"):
         try:
             lib.vm_stats_report(args.csv, sys.stdout, sys.stderr, run_dir=_run_dir(args),
                                 top=args.top, color=_color(args), load=_load(args),
-                                **extra)
+                                selection=selection, **extra)
         except lib.DescribeError as error:
             if args.scope == "vm":
                 raise
@@ -142,7 +150,7 @@ def _cmd_stats(args) -> int:
         try:
             lib.pdisk_report(args.csv, sys.stdout, sys.stderr, run_dir=_run_dir(args),
                              top=args.top, color=_color(args), load=_load(args),
-                             **extra)
+                             selection=selection, **extra)
         except lib.DescribeError as error:
             if args.scope == "pdisk":
                 raise
@@ -163,6 +171,16 @@ def _cmd_devices(args) -> int:
 
 def _cmd_all(args) -> int:
     args.scope = "both"
+    filters = filters_from_args(args)
+    selection = None
+    if filters:
+        # Resolved from the header before anything is written (#56).
+        selection = resolve_selection(args.csv, filters)
+        args.selection = selection
+        if not selection.include_vms:
+            args.scope = "pdisk"
+        elif not selection.include_devices:
+            args.scope = "vm"
     status = _cmd_stats(args)
     from .devices import discover_devices, print_inventory
     from .fullrun import coverage_notes, render_full_run
@@ -171,7 +189,8 @@ def _cmd_all(args) -> int:
     # which physical disks are covered (#47, #53); header-only.
     coverage_notes(args.csv, sys.stdout, sys.stderr, color=_color(args))
     inventory = discover_devices(args.csv)
-    if inventory.devices or inventory.skipped:
+    if (selection is None or selection.include_devices) and (
+            inventory.devices or inventory.skipped):
         print_inventory(lib._Writer(sys.stdout, sys.stderr, _color(args)), inventory)
 
     # Charts for every VMDK category (#49) and every device counter (#53),
@@ -181,7 +200,7 @@ def _cmd_all(args) -> int:
                              top=args.top, lines=args.lines, fmt=args.fmt, size=args.size,
                              width=args.width, height=args.height, load=_load(args),
                              workers=args.workers, charts=not args.no_charts,
-                             color=_color(args))
+                             color=_color(args), sources=selected_sources(selection))
     return 1 if status else result.failures.exit_code()
 
 
@@ -345,6 +364,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="text stats only, no charts")
     _add_workers_arg(cmd)
     _add_extended_args(cmd)
+    add_filter_arguments(cmd)
 
     cmd = add("devices", _cmd_devices,
               "Stats and charts for every latency, IOPS and throughput counter of physical disks.",

@@ -624,7 +624,8 @@ def vm_stats_report(path: str, out: TextIO, err: Optional[TextIO] = None,
                     run_dir: Optional[str] = None, top: Optional[int] = None,
                     color: bool = True,
                     load: Optional[CaptureLoad] = None,
-                    extended: Optional[SummaryCollector] = None) -> List[CounterTable]:
+                    extended: Optional[SummaryCollector] = None,
+                    selection=None) -> List[CounterTable]:
     """The non-interactive VM VMDK report the web app and docker-stats show.
 
     Writes ``<category>.txt`` and the worst ``top`` instances per counter into
@@ -636,6 +637,10 @@ def vm_stats_report(path: str, out: TextIO, err: Optional[TextIO] = None,
     With ``extended`` (a :class:`~esxtop_visualizer.stats_export.SummaryCollector`)
     each table also shows count, p50/p95/p99 and WARN/CRIT latency flags, and
     ``summary.csv`` / ``summary.json`` are written to the run directory.
+
+    ``selection`` is an optional :class:`esxtop_visualizer.filters.Selection`
+    from ``--only`` / ``--exclude`` (issue #56). When given, only the
+    selected VMs, VMDKs and categories are tabulated and written.
 
     Raises:
         DescribeError: on invalid input or when the capture has no samples,
@@ -651,6 +656,11 @@ def vm_stats_report(path: str, out: TextIO, err: Optional[TextIO] = None,
     _print_overview_block(w, overview)
 
     vms, vmdks = virtual_disk_instances(path)
+    counters = vm_counter_columns(path)
+    if selection is not None:
+        vms = [entry for entry in vms if selection.allows_listing(entry)]
+        vmdks = [entry for entry in vmdks if selection.allows_listing(entry)]
+        counters = selection.filter_vm_counters(counters)
     rule = "-" * 67
     w.line(f"\n\nVIRTUAL MACHINES ON HOST DURING CAPTURE\n{rule}")
     for text in _nl(vms):
@@ -659,7 +669,6 @@ def vm_stats_report(path: str, out: TextIO, err: Optional[TextIO] = None,
     for text in _nl(vmdks):
         w.line(text)
 
-    counters = vm_counter_columns(path)
     if not counters:
         raise DescribeError(f"no VM VMDK categories found in '{path}'.")
     w.line(f"\n\nFound {len(counters)} VM VMDK stat categories.")
@@ -777,11 +786,32 @@ def _pdisk_select(lines, counter: str,
     return _select(lines, keep, _DEVICE_NAME, "unknown_device")
 
 
-def _pdisk_columns(lines, prefixes: Optional[Sequence[str]] = None) -> List[int]:
+def _filter_selected(selected: SelectedColumns, selection) -> SelectedColumns:
+    """Keep physical-disk columns whose device is in ``selection``."""
+    kept = SelectedColumns()
+    for column, listing in zip(selected.columns, selected.listing):
+        name = selected.names.get(column, "")
+        if not selection.allows_device(name):
+            continue
+        kept.columns.append(column)
+        kept.listing.append(listing)
+        kept.names[column] = name
+    return kept
+
+
+def _pdisk_columns(lines, selection=None,
+                   prefixes: Optional[Sequence[str]] = None) -> List[int]:
     """Read then Write driver-latency columns, the order the report reads them."""
-    return [column for direction in ("Read", "Write")
-            for column in _pdisk_select(
-                lines, f"Average Driver MilliSec/{direction}", prefixes).columns]
+    columns = []
+    for direction in ("Read", "Write"):
+        counter = f"Average Driver MilliSec/{direction}"
+        if selection is not None and not selection.allows_category(counter):
+            continue
+        selected = _pdisk_select(lines, counter, prefixes)
+        if selection is not None:
+            selected = _filter_selected(selected, selection)
+        columns.extend(selected.columns)
+    return columns
 
 
 def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
@@ -789,7 +819,8 @@ def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
                  color: bool = True,
                  load: Optional[CaptureLoad] = None,
                  prefixes: Optional[Sequence[str]] = None,
-                 extended: Optional[SummaryCollector] = None) -> Dict[str, List[LatencyRow]]:
+                 extended: Optional[SummaryCollector] = None,
+                 selection=None) -> Dict[str, List[LatencyRow]]:
     """Physical-disk driver latency report (``make describe-pdisk``).
 
     Covers devices named ``naa.*``, ``eui.*`` and ``t10.*`` by default (see
@@ -798,6 +829,10 @@ def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
 
     Writes ``<category>.txt`` and ``devices/<device>/<category>.txt`` into the
     run directory. Returns ``{"Read": rows, "Write": rows}``.
+
+    ``selection`` is an optional :class:`esxtop_visualizer.filters.Selection`
+    from ``--only`` / ``--exclude`` (issue #56). When given, only the
+    selected devices and categories are tabulated and written.
 
     Raises:
         DescribeError: on invalid input, no matching devices, no driver
@@ -818,6 +853,8 @@ def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
     w.line(f"\nExtracting Physical Disk SCSI Device list ({label})...")
 
     devices = physical_devices(path, wanted)
+    if selection is not None:
+        devices = [device for device in devices if selection.allows_device(device)]
     if not devices:
         raise DescribeError(f"no physical disk SCSI devices ({label}) found in '{path}'")
     w.line()
@@ -828,14 +865,18 @@ def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
     w.line(dash)
 
     lines = _column_lines(parse_csv_header(path))
-    load.plan(_pdisk_columns(lines, wanted))
+    load.plan(_pdisk_columns(lines, selection, wanted))
     tables: Dict[str, List[LatencyRow]] = {}
     for direction in ("Read", "Write"):
         counter = f"Average Driver MilliSec/{direction}"
+        if selection is not None and not selection.allows_category(counter):
+            continue
         w.line("\n\n" + rule)
         w.line(f"Creating Physical Disk {direction} Latency Table...")
         w.line(rule)
         selected = _pdisk_select(lines, counter, wanted)
+        if selection is not None:
+            selected = _filter_selected(selected, selection)
         w.line(f"Found {len(selected.listing)} physical disk {direction.lower()} "
                "latency columns.")
         if not selected.listing:
@@ -846,6 +887,8 @@ def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
         w.line(f"Extracting {len(selected.columns)} columns in a single pass...")
         results = _summarise(load, selected.columns, w)
         rows = _rows(results, selected.names, "unknown_device")
+        if selection is not None:
+            rows = [row for row in rows if selection.allows_device(row.name)]
         row_lines = [_row_line(r) for r in rows]
         title = f"PHYSICAL DISK {direction.upper()} LATENCY  ({counter})"
         if extended is None:
@@ -874,20 +917,26 @@ REPORTS = {
 }
 
 
-def plan_report_columns(load: CaptureLoad, reports: Sequence[str]) -> None:
+def plan_report_columns(load: CaptureLoad, reports: Sequence[str],
+                        selection=None) -> None:
     """Tell ``load`` every column the named reports will read.
 
     ``reports`` holds names from :data:`REPORTS`. Run back to back on one
     capture, the reports then share a pass instead of making one each. This
     is only a hint: a capture the reports cannot read (no header, no VM
     VMDK counters) plans nothing and the reports raise their usual errors.
+    ``selection`` (issue #56) limits the plan to the filtered columns.
     """
     try:
         if "describe" in reports:
-            load.plan(column for _counter, pairs in vm_counter_columns(load.path)
+            counters = vm_counter_columns(load.path)
+            if selection is not None:
+                counters = selection.filter_vm_counters(counters)
+            load.plan(column for _counter, pairs in counters
                       for column, _instance in pairs)
         if "describe-pdisk" in reports:
-            load.plan(_pdisk_columns(_column_lines(parse_csv_header(load.path))))
+            load.plan(_pdisk_columns(_column_lines(parse_csv_header(load.path)),
+                                     selection))
     except (DescribeError, OSError, ValueError):
         pass
 
