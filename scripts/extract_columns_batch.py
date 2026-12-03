@@ -4,10 +4,18 @@ CLI wrapper for batch extraction of multiple columns.
 Reads the CSV file once and extracts all specified columns efficiently.
 
 Usage:
-    ./scripts/extract_columns_batch.py [--quiet] [--stats FILE] <csv_file> <col1> ...
+    ./scripts/extract_columns_batch.py [--quiet] [--stats FILE] [--no-save]
+        [--output-dir DIR] <csv_file> <col1> ...
 
 Options:
     --quiet         Suppress the per-column listing.
+    --no-save       Report-only: do not write col_<n>.data / col_<n>.meta at
+                    all. Needs --stats, which then carries the results. The
+                    describe scripts use this, so a run on a wide capture
+                    writes no per-column files.
+    --output-dir DIR
+                    Directory for the col_<n>.data / .meta files (default: the
+                    current directory). Created if missing.
     --stats FILE    Also write the min/max/average of every extracted column to
                     FILE, as tab separated
                     "column<TAB>sort_key<TAB>min<TAB>avg<TAB>max<TAB>samples"
@@ -18,6 +26,7 @@ Example:
     # Creates: col_100.data, col_200.data, col_300.data
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -85,6 +94,18 @@ def main():
     args = sys.argv[1:]
     quiet = '--quiet' in args
     args = [a for a in args if a != '--quiet']
+    save = '--no-save' not in args
+    args = [a for a in args if a != '--no-save']
+
+    # --output-dir takes the directory to save the per-column files in.
+    output_dir = "."
+    if '--output-dir' in args:
+        index = args.index('--output-dir')
+        if index + 1 >= len(args):
+            print("Error: --output-dir must be followed by a directory path")
+            sys.exit(1)
+        output_dir = args[index + 1]
+        del args[index:index + 2]
 
     # --stats takes the path to write the summary to.
     stats_file = None
@@ -98,7 +119,11 @@ def main():
 
     if len(args) < 2:
         print("Usage: extract_columns_batch.py [--quiet] [--stats FILE] "
-              "<csv_file> <col1> [col2] ...")
+              "[--no-save] [--output-dir DIR] <csv_file> <col1> [col2] ...")
+        sys.exit(1)
+
+    if not save and not stats_file:
+        print("Error: --no-save needs --stats, otherwise nothing is written")
         sys.exit(1)
 
     filename = args[0]
@@ -132,7 +157,11 @@ def main():
         # Extract with metadata. The samples are kept in hand so --stats can
         # summarise them without reading the capture, or the .data files, twice.
         results = extract_multiple_columns(filename, column_indices)
-        output_files = save_extracted_columns(results, column_titles=column_titles)
+        output_files = []
+        if save:
+            os.makedirs(output_dir, exist_ok=True)
+            output_files = save_extracted_columns(
+                results, output_dir=output_dir, column_titles=column_titles)
 
         # Rows that repeat an earlier timestamp overwrite it; say so rather
         # than drop samples silently.
@@ -144,7 +173,9 @@ def main():
         if stats_file:
             write_stats(results, stats_file)
 
-        if quiet:
+        if not save:
+            print(f"Summarised {len(results)} columns (no per-column files written).")
+        elif quiet:
             print(f"Extracted {len(output_files)} columns.")
         else:
             print(f"Successfully extracted {len(output_files)} columns:")
