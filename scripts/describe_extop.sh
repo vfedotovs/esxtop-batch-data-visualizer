@@ -9,10 +9,27 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # with parse_timestamp() in src/esxtop_visualizer/extractor.py.
 TS_GREP_RE='^"?([0-9]{1,2}/[0-9]{1,2}/[0-9]{4}[ T][0-9]{1,2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?|[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?[ ]?(Z|[+-][0-9]{2}(:?[0-9]{2})?)?)"?[[:space:]]*$'
 
+die() {
+  printf 'Error: %s\n' "$*" >&2
+  exit 1
+}
+
+# Prefer the active venv (VIRTUAL_ENV) or a repo-local .venv, matching
+# Makefile $(PYTHON), so Docker and host venvs agree.
+if [[ -n "${VIRTUAL_ENV:-}" && -x "${VIRTUAL_ENV}/bin/python3" ]]; then
+  PYTHON="${VIRTUAL_ENV}/bin/python3"
+elif [[ -x "$SCRIPT_DIR/../.venv/bin/python3" ]]; then
+  PYTHON="$SCRIPT_DIR/../.venv/bin/python3"
+elif command -v python3 >/dev/null 2>&1; then
+  PYTHON="$(command -v python3)"
+else
+  die "python3 is required"
+fi
+
 # Unix time of a timestamp cell, parsed by the same code the extractor uses so
 # every accepted format works on Linux and macOS alike.
 timestamp_epoch() {
-  PYTHONPATH="$SCRIPT_DIR/../src${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
+  PYTHONPATH="$SCRIPT_DIR/../src${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON" -c '
 import sys
 from datetime import datetime
 from esxtop_visualizer.extractor import parse_timestamp
@@ -21,11 +38,6 @@ if moment is None:
     sys.exit(1)
 print(int((moment - datetime(1970, 1, 1)).total_seconds()))
 ' "$1"
-}
-
-die() {
-  printf 'Error: %s\n' "$*" >&2
-  exit 1
 }
 
 # Get the first argument passed to the script
@@ -63,11 +75,13 @@ iteration_count=$(printf '%s\n' "$timestamps" | wc -l)
 
 echo "Extracting first timestamp..."
 # echo "-- Extract batchmode range interval first 3 data points --"
-first_ts=$(printf '%s\n' "$timestamps" | head -n 1)
+# Parameter expansion, not `head`: with pipefail, `printf | head -n 1` exits
+# 141 (SIGPIPE) once the timestamp list no longer fits in the pipe buffer.
+first_ts="${timestamps%%$'\n'*}"
 
 echo "Extracting last timestamp..."
 # echo "-- Extract batchmode range interval last  3 data points --"
-last_ts=$(printf '%s\n' "$timestamps" | tail -n 1)
+last_ts="${timestamps##*$'\n'}"
 
 echo "Calculating time interval between first and last timestamps..."
 clean_first_ts=$(echo "$first_ts" | tr -d '"')
@@ -150,7 +164,7 @@ echo "Creating file vdisk_avg_ms_write__all_col_ids with indexes and SCSI names.
 rm -f "vdisk_avg_ms_write__all_col_ids"
 
 
-python3 "$SCRIPT_DIR/find_column_idx.py" "$input_file" | grep -E "\Average MilliSec/Write" > vdisk_avg_ms_write__all_col_ids || true
+"$PYTHON" "$SCRIPT_DIR/find_column_idx.py" "$input_file" | grep -E "\Average MilliSec/Write" > vdisk_avg_ms_write__all_col_ids || true
 
 if [[ ! -s "vdisk_avg_ms_write__all_col_ids" ]]; then
   die "no matching columns for 'Average MilliSec/Write' in '$input_file'"
@@ -189,7 +203,7 @@ generated_files=()
 #   Extract all columns in a single pass (efficient for large files)
 echo "Started extracting data points based on index list..."
 echo "Extracting $total_data_point_files columns in a single pass (efficient)..."
-python3 "$SCRIPT_DIR/extract_columns_batch.py" "$input_file" "${vdisk_wr_col_numbers[@]}"
+"$PYTHON" "$SCRIPT_DIR/extract_columns_batch.py" "$input_file" "${vdisk_wr_col_numbers[@]}"
 
 # Build generated_files array
 for num in "${vdisk_wr_col_numbers[@]}"; do
@@ -240,7 +254,7 @@ echo "=========================================="
 echo "Creating file vdisk_avg_ms_read__all_col_ids with indexes and SCSI names..."
 rm -f "vdisk_avg_ms_read__all_col_ids"
 
-python3 "$SCRIPT_DIR/find_column_idx.py" "$input_file" | grep -E "\Average MilliSec/Read" > vdisk_avg_ms_read__all_col_ids || true
+"$PYTHON" "$SCRIPT_DIR/find_column_idx.py" "$input_file" | grep -E "\Average MilliSec/Read" > vdisk_avg_ms_read__all_col_ids || true
 
 if [[ ! -s "vdisk_avg_ms_read__all_col_ids" ]]; then
   die "no matching columns for 'Average MilliSec/Read' in '$input_file'"
@@ -278,7 +292,7 @@ generated_files_read=()
 # Extract all READ columns in a single pass (efficient for large files)
 echo "Started extracting Read data points based on index list..."
 echo "Extracting $total_data_point_files_read columns in a single pass (efficient)..."
-python3 "$SCRIPT_DIR/extract_columns_batch.py" "$input_file" "${vdisk_rd_col_numbers[@]}"
+"$PYTHON" "$SCRIPT_DIR/extract_columns_batch.py" "$input_file" "${vdisk_rd_col_numbers[@]}"
 
 # Build generated_files_read array
 for num in "${vdisk_rd_col_numbers[@]}"; do

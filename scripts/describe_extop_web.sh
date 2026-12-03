@@ -9,10 +9,27 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # with parse_timestamp() in src/esxtop_visualizer/extractor.py.
 TS_GREP_RE='^"?([0-9]{1,2}/[0-9]{1,2}/[0-9]{4}[ T][0-9]{1,2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?|[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?[ ]?(Z|[+-][0-9]{2}(:?[0-9]{2})?)?)"?[[:space:]]*$'
 
+die() {
+  printf 'Error: %s\n' "$*" >&2
+  exit 1
+}
+
+# Prefer the active venv (VIRTUAL_ENV) or a repo-local .venv, matching
+# Makefile $(PYTHON), so Docker and host venvs agree.
+if [[ -n "${VIRTUAL_ENV:-}" && -x "${VIRTUAL_ENV}/bin/python3" ]]; then
+  PYTHON="${VIRTUAL_ENV}/bin/python3"
+elif [[ -x "$SCRIPT_DIR/../.venv/bin/python3" ]]; then
+  PYTHON="$SCRIPT_DIR/../.venv/bin/python3"
+elif command -v python3 >/dev/null 2>&1; then
+  PYTHON="$(command -v python3)"
+else
+  die "python3 is required"
+fi
+
 # Unix time of a timestamp cell, parsed by the same code the extractor uses so
 # every accepted format works on Linux and macOS alike.
 timestamp_epoch() {
-  PYTHONPATH="$SCRIPT_DIR/../src${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
+  PYTHONPATH="$SCRIPT_DIR/../src${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON" -c '
 import sys
 from datetime import datetime
 from esxtop_visualizer.extractor import parse_timestamp
@@ -21,11 +38,6 @@ if moment is None:
     sys.exit(1)
 print(int((moment - datetime(1970, 1, 1)).total_seconds()))
 ' "$1"
-}
-
-die() {
-  printf 'Error: %s\n' "$*" >&2
-  exit 1
 }
 
 # Render one discovered counter as a fixed-width table, worst first.
@@ -115,10 +127,12 @@ fi
 iteration_count=$(printf '%s\n' "$timestamps" | wc -l | tr -d ' ')
 
 # echo "-- Extract batchmode range interval first 3 data points --"
-first_ts=$(printf '%s\n' "$timestamps" | head -n 1)
+# Parameter expansion, not `head`: with pipefail, `printf | head -n 1` exits
+# 141 (SIGPIPE) once the timestamp list no longer fits in the pipe buffer.
+first_ts="${timestamps%%$'\n'*}"
 
 # echo "-- Extract batchmode range interval last  3 data points --"
-last_ts=$(printf '%s\n' "$timestamps" | tail -n 1)
+last_ts="${timestamps##*$'\n'}"
 
 clean_first_ts=$(echo "$first_ts" | tr -d '"')
 clean_last_ts=$(echo "$last_ts" | tr -d '"')
@@ -202,7 +216,7 @@ rm -f "$tmp_vdisk_raw"
 # table per distinct counter, so a capture with N counters gets N tables.
 # ============================================================
 categories_file=$(mktemp)
-python3 "$SCRIPT_DIR/find_column_idx.py" "$input_file" --vmdk-categories > "$categories_file"
+"$PYTHON" "$SCRIPT_DIR/find_column_idx.py" "$input_file" --vmdk-categories > "$categories_file"
 
 if [ ! -s "$categories_file" ]; then
   rm -f "$categories_file"
@@ -235,7 +249,7 @@ while IFS= read -r counter; do
   # API agree on what a missing sample means: skipped, never read as zero.
   printf "\nExtracting %s %s columns in a single pass...\n" "${#col_numbers[@]}" "$counter"
   tmp_stats=$(mktemp)
-  python3 "$SCRIPT_DIR/extract_columns_batch.py" --quiet --stats "$tmp_stats" \
+  "$PYTHON" "$SCRIPT_DIR/extract_columns_batch.py" --quiet --stats "$tmp_stats" \
     "$input_file" "${col_numbers[@]}"
 
   # Attach the instance name, which only this loop knows, to each column's row.

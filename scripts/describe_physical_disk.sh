@@ -13,6 +13,18 @@ die() {
   exit 1
 }
 
+# Prefer the active venv (VIRTUAL_ENV) or a repo-local .venv, matching
+# Makefile $(PYTHON), so Docker and host venvs agree.
+if [[ -n "${VIRTUAL_ENV:-}" && -x "${VIRTUAL_ENV}/bin/python3" ]]; then
+  PYTHON="${VIRTUAL_ENV}/bin/python3"
+elif [[ -x "$SCRIPT_DIR/../.venv/bin/python3" ]]; then
+  PYTHON="$SCRIPT_DIR/../.venv/bin/python3"
+elif command -v python3 >/dev/null 2>&1; then
+  PYTHON="$(command -v python3)"
+else
+  die "python3 is required"
+fi
+
 # Get the first argument passed to the script
 input_file="${1:-}"
 
@@ -96,7 +108,7 @@ echo "=========================================="
 rm -f "pdisk_avg_driver_ms_read__all_col_ids"
 
 # Find columns matching Physical Disk SCSI Device with naa.* and Average Driver MilliSec/Read
-python3 "$SCRIPT_DIR/find_column_idx.py" "$input_file" | \
+"$PYTHON" "$SCRIPT_DIR/find_column_idx.py" "$input_file" | \
   { grep -E "Physical Disk SCSI Device.*naa\." || true; } | \
   { grep -E "Average Driver MilliSec/Read" || true; } > pdisk_avg_driver_ms_read__all_col_ids
 
@@ -130,7 +142,7 @@ generated_files_pdisk_read=()
 
 # Extract all READ columns in a single pass
 echo "Extracting $total_pdisk_read_files columns in a single pass..."
-python3 "$SCRIPT_DIR/extract_columns_batch.py" --quiet "$input_file" "${pdisk_rd_col_numbers[@]}"
+"$PYTHON" "$SCRIPT_DIR/extract_columns_batch.py" --quiet "$input_file" "${pdisk_rd_col_numbers[@]}"
 
 # Build generated_files array
 for num in "${pdisk_rd_col_numbers[@]}"; do
@@ -171,7 +183,7 @@ echo "=========================================="
 rm -f "pdisk_avg_driver_ms_write__all_col_ids"
 
 # Find columns matching Physical Disk SCSI Device with naa.* and Average Driver MilliSec/Write
-python3 "$SCRIPT_DIR/find_column_idx.py" "$input_file" | \
+"$PYTHON" "$SCRIPT_DIR/find_column_idx.py" "$input_file" | \
   { grep -E "Physical Disk SCSI Device.*naa\." || true; } | \
   { grep -E "Average Driver MilliSec/Write" || true; } > pdisk_avg_driver_ms_write__all_col_ids
 
@@ -205,7 +217,7 @@ generated_files_pdisk_write=()
 
 # Extract all WRITE columns in a single pass
 echo "Extracting $total_pdisk_write_files columns in a single pass..."
-python3 "$SCRIPT_DIR/extract_columns_batch.py" --quiet "$input_file" "${pdisk_wr_col_numbers[@]}"
+"$PYTHON" "$SCRIPT_DIR/extract_columns_batch.py" --quiet "$input_file" "${pdisk_wr_col_numbers[@]}"
 
 # Build generated_files array
 for num in "${pdisk_wr_col_numbers[@]}"; do
