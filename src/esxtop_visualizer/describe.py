@@ -350,10 +350,13 @@ class LatencyRow:
 
 
 def _stats_row(column: int, name: str, series: TimeSeriesData) -> LatencyRow:
-    stats = series_stats(series)
+    # Filter the samples once and take the figures and the count from that
+    # (series_stats(series) plus numeric_samples(series) filtered it twice).
+    values = numeric_samples(series)
+    stats = series_stats(values)
     if stats is None:
         return LatencyRow(column, name, 0, None, None, None)
-    return LatencyRow(column, name, len(numeric_samples(series)),
+    return LatencyRow(column, name, len(values),
                       stats.minimum, stats.average, stats.maximum)
 
 

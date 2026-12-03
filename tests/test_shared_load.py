@@ -294,3 +294,39 @@ def test_invalid_budget_setting_is_a_clean_error(capture, tmp_path, capsys, monk
     monkeypatch.setenv("ESXTOP_LOAD_MAX_CELLS", "lots")
     assert main(["stats", str(capture), str(tmp_path / "r"), "--no-color"]) == 1
     assert "ESXTOP_LOAD_MAX_CELLS" in capsys.readouterr().err
+
+
+# -- the figures come from the stored values, not from re-formatted timestamps -------------
+
+def test_latency_rows_do_not_format_a_timestamp_per_sample(monkeypatch):
+    from datetime import datetime, timedelta
+
+    from esxtop_visualizer.extractor import TimeSeriesData, numeric_samples, series_stats
+
+    series = TimeSeriesData()
+    start = datetime(2026, 11, 1, 10, 0, 0)
+    for i, value in enumerate([2.0, None, 4.0, float("nan"), 6.0]):
+        series.add_point(start + timedelta(seconds=i), value)
+    expected = series_stats(series)
+    assert numeric_samples(series) == [2.0, 4.0, 6.0]
+
+    def forbidden(_moment):
+        raise AssertionError("a timestamp was formatted to compute statistics")
+
+    monkeypatch.setattr(extractor_module, "format_timestamp", forbidden)
+    assert numeric_samples(series) == [2.0, 4.0, 6.0]
+    assert series_stats(series) == expected
+    row = lib._stats_row(7, "vmdk", series)
+
+    assert (row.column, row.name, row.samples) == (7, "vmdk", 3)
+    assert (row.minimum, row.average, row.maximum) == (
+        expected.minimum, expected.average, expected.maximum)
+
+
+def test_latency_row_for_a_series_without_numbers_is_no_data():
+    from esxtop_visualizer.extractor import TimeSeriesData
+
+    series = TimeSeriesData()
+    series.add_point("11/01/2026 10:00:00", None)
+    row = lib._stats_row(3, "x", series)
+    assert (row.samples, row.minimum, row.average, row.maximum) == (0, None, None, None)
