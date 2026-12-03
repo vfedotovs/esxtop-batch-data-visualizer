@@ -26,6 +26,7 @@ src_path = Path(__file__).parent.parent / "src"
 sys.path.insert(0, str(src_path))
 
 from esxtop_visualizer.extractor import (
+    NoSamplesError,
     extract_multiple_columns,
     numeric_samples,
     save_extracted_columns,
@@ -133,6 +134,13 @@ def main():
         results = extract_multiple_columns(filename, column_indices)
         output_files = save_extracted_columns(results, column_titles=column_titles)
 
+        # Rows that repeat an earlier timestamp overwrite it; say so rather
+        # than drop samples silently.
+        duplicates = max(ts.duplicates for ts in results.values())
+        if duplicates:
+            print(f"Warning: {duplicates} rows repeat an earlier timestamp; "
+                  f"the later value replaced the earlier one.", file=sys.stderr)
+
         if stats_file:
             write_stats(results, stats_file)
 
@@ -146,6 +154,9 @@ def main():
 
     except FileNotFoundError:
         print(f"Error: File '{filename}' not found.")
+        sys.exit(1)
+    except NoSamplesError as e:
+        print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
     except Exception as e:
         print(f"An error occurred: {e}")

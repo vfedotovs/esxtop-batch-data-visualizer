@@ -10,6 +10,8 @@ import sys
 from datetime import datetime
 from typing import List, Tuple, Optional
 
+from .extractor import parse_timestamp
+
 
 def load_data_file(data_file: str, scale: float = 1.0) -> Tuple[List[datetime], List[float]]:
     """Load and parse time series data from .data file.
@@ -40,7 +42,9 @@ def load_data_file(data_file: str, scale: float = 1.0) -> Tuple[List[datetime], 
             for line in f:
                 try:
                     ts, val = line.strip().split(": ")
-                    dt = datetime.strptime(ts, "%m/%d/%Y %H:%M:%S")
+                    dt = parse_timestamp(ts)
+                    if dt is None:
+                        raise ValueError(ts)
                     val = float(val) * scale
                     timestamps.append(dt)
                     values.append(val)
