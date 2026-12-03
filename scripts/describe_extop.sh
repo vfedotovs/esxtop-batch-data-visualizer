@@ -4,6 +4,25 @@
 # Resolve script directory for reliable Python script paths
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
+# Timestamp cells, as one ERE: US "MM/DD/YYYY HH:MM:SS[.fff]" or ISO 8601
+# "YYYY-MM-DD[T ]HH:MM[:SS[.fff]][Z|+HH:MM]", optionally quoted. Keep in step
+# with parse_timestamp() in src/esxtop_visualizer/extractor.py.
+TS_GREP_RE='^"?([0-9]{1,2}/[0-9]{1,2}/[0-9]{4}[ T][0-9]{1,2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?|[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?[ ]?(Z|[+-][0-9]{2}(:?[0-9]{2})?)?)"?[[:space:]]*$'
+
+# Unix time of a timestamp cell, parsed by the same code the extractor uses so
+# every accepted format works on Linux and macOS alike.
+timestamp_epoch() {
+  PYTHONPATH="$SCRIPT_DIR/../src${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
+import sys
+from datetime import datetime
+from esxtop_visualizer.extractor import parse_timestamp
+moment = parse_timestamp(sys.argv[1])
+if moment is None:
+    sys.exit(1)
+print(int((moment - datetime(1970, 1, 1)).total_seconds()))
+' "$1"
+}
+
 # Get the first argument passed to the script
 input_file="$1"
 
@@ -34,31 +53,29 @@ hostname=$(cat "$input_file" | tr ',' '\n' | tr -d " "  | awk -F "\\" '{print $3
 
 echo "Extracting datapoint count..."
 # echo "-- Extract batchmode collected datapoint iteration count --"
-iteration_count=$(cat "$input_file" | tr ',' '\n' | grep -E '"[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}"' | wc -l)
+iteration_count=$(cat "$input_file" | tr ',' '\n' | grep -E "$TS_GREP_RE" | wc -l)
+
+if [ "${iteration_count:-0}" -eq 0 ]; then
+  echo "Error: no data points found in '$input_file': no cell is a recognised timestamp (MM/DD/YYYY HH:MM:SS[.fff] or ISO 8601)." >&2
+  exit 1
+fi
 
 echo "Extracting first timestamp..."
 # echo "-- Extract batchmode range interval first 3 data points --"
-first_ts=$(cat "$input_file" | tr ',' '\n' | grep -E '"[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}"' | head -n 1)
+first_ts=$(cat "$input_file" | tr ',' '\n' | grep -E "$TS_GREP_RE" | head -n 1)
 
 echo "Extracting last timestamp..."
 # echo "-- Extract batchmode range interval last  3 data points --"
-last_ts=$(cat "$input_file" | tr ',' '\n' | grep -E '"[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}"' | tail -n 1)
+last_ts=$(cat "$input_file" | tr ',' '\n' | grep -E "$TS_GREP_RE" | tail -n 1)
 
 echo "Calculating time interval between first and last timestamps..."
 clean_first_ts=$(echo "$first_ts" | tr -d '"')
 clean_last_ts=$(echo "$last_ts" | tr -d '"')
 
 
-# Convert to Unix timestamps using `date`
-if [[ "$OSTYPE" == "darwin"* ]]; then
-  # macOS
-  first_epoch=$(date -j -f "%m/%d/%Y %H:%M:%S" "$clean_first_ts" "+%s")
-  last_epoch=$(date -j -f "%m/%d/%Y %H:%M:%S" "$clean_last_ts" "+%s")
-else
-  # Linux
-  first_epoch=$(date -d "$clean_first_ts" "+%s")
-  last_epoch=$(date -d  "$clean_last_ts" "+%s")
-fi
+# Convert to Unix timestamps
+first_epoch=$(timestamp_epoch "$clean_first_ts")
+last_epoch=$(timestamp_epoch "$clean_last_ts")
 
 
 # Calculate the difference
