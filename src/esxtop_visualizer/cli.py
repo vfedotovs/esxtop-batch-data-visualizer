@@ -12,7 +12,9 @@ Subcommands (plan.md PM-C.1)::
     esxtop-viz chart    CAPTURE.csv COLUMN [--scale S] [--output FILE]
                         [--format png|svg] [--size WxH] [--no-reference-lines] [--show]
                                                   extract one column and chart it
-    esxtop-viz all      CAPTURE.csv [RUN_DIR]     stats for VMs and physical disks
+    esxtop-viz all      CAPTURE.csv [RUN_DIR] [--no-charts] [--lines N]
+                        [--format png|svg] [--size WxH]
+                                                  stats and charts for every category
     esxtop-viz category CAPTURE.csv NAME [-o DIR] [--lines N]
                         [--format png|svg] [--size WxH]
                                                   chart + MIN/AVG/MAX for one category
@@ -115,7 +117,17 @@ def _cmd_stats(args) -> int:
 
 def _cmd_all(args) -> int:
     args.scope = "both"
-    return _cmd_stats(args)
+    status = _cmd_stats(args)
+    if args.no_charts:
+        return status
+    from .fullrun import render_full_run
+
+    # Charts for every VMDK category (#49). A category that fails is logged
+    # and skipped; the run still finishes and exits non-zero.
+    result = render_full_run(args.csv, _run_dir(args), sys.stdout, sys.stderr,
+                             top=args.top, lines=args.lines, fmt=args.fmt, size=args.size,
+                             width=args.width, height=args.height, load=_load(args))
+    return 1 if (status or not result.ok) else 0
 
 
 def _cmd_list(args) -> int:
@@ -229,8 +241,15 @@ def build_parser() -> argparse.ArgumentParser:
     cmd.add_argument("--scope", choices=("vm", "pdisk", "both"), default="vm",
                      help="vm: VM VMDK counters (default); pdisk: naa.* devices; both")
 
-    add("all", _cmd_all, "VM VMDK stats followed by the physical-disk report.",
-        writes="run_dir")
+    cmd = add("all", _cmd_all,
+              "Full run: stats and a chart for every VM VMDK category, then physical disks.",
+              writes="run_dir")
+    _add_style_args(cmd, output_hint="png")
+    cmd.add_argument("--lines", type=top_count, default=None, metavar="N",
+                     help="instances drawn on each category chart, highest average first "
+                          "(default 10; 0 = all)")
+    cmd.add_argument("--no-charts", action="store_true",
+                     help="text stats only, no charts")
 
     cmd = add("list", _cmd_list, "List header columns, or VM VMDK categories.")
     cmd.add_argument("--pattern", help="only columns whose header matches this regex")

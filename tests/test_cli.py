@@ -44,7 +44,7 @@ def test_stats_scopes(tmp_path, capsys, monkeypatch):
     vm_out = capsys.readouterr().out
     assert main(["stats", str(csv_path), "run", "--scope", "pdisk"]) == 0
     pdisk_out = capsys.readouterr().out
-    assert main(["all", str(csv_path), "run"]) == 0
+    assert main(["all", str(csv_path), "run", "--no-charts"]) == 0
     all_out = capsys.readouterr().out
 
     assert "Found 7 VM VMDK stat categories." in vm_out
