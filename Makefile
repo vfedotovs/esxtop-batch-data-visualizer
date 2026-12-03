@@ -23,10 +23,14 @@ REFLINES ?= 1
 # Per-run output directory of describe / describe-pdisk. Empty means a fresh
 # <capture>_report_<time> directory in the current directory.
 RUN_DIR ?=
+# Category (VM VMDK counter) charted and summarised by `make category`, and
+# the directory its PNG and stats text go to.
+CATEGORY ?= Average MilliSec/Write
+OUT_DIR ?= .
 VENV_DIR = .venv
 PYTHON = $(VENV_DIR)/bin/python3
 
-.PHONY: help describe describe-pdisk docker-stats summarize find-column extract plot plot-save all clean venv clean-venv
+.PHONY: help category describe describe-pdisk docker-stats summarize find-column extract plot plot-save all clean venv clean-venv
 
 # Default target
 help:
@@ -38,6 +42,9 @@ help:
 	@echo "                                              - Describe esxtop CSV file; results go to RUN_DIR"
 	@echo "  make describe-pdisk CSV_FILE=<file> [RUN_DIR=<dir>]"
 	@echo "                                              - Analyze Physical Disk SCSI Devices (naa.*)"
+	@echo "  make category CSV_FILE=<file> CATEGORY=<name> [OUT_DIR=<dir>]"
+	@echo "                    [FORMAT=png|svg] [WIDTH=<n> HEIGHT=<n>|SIZE=WxH]"
+	@echo "                                              - Chart + MIN/AVG/MAX for one category, in one run"
 	@echo "  make docker-stats CSV=<file>               - VM VMDK text stats, in the container"
 	@echo "  make summarize CSV_FILE=<file>             - Summarize categories and counters"
 	@echo "  make find-column CSV_FILE=<file> SEARCH_PATTERN=<pattern>"
@@ -95,6 +102,13 @@ describe:
 describe-pdisk: venv
 	@echo "Analyzing Physical Disk SCSI Devices from $(CSV_FILE)..."
 	./scripts/describe_physical_disk.sh $(CSV_FILE) $(RUN_DIR)
+
+# One invocation: the time-series chart (<category>.png) and the MIN/AVG/MAX
+# block (printed, and written to <category>.txt) for one VM VMDK category.
+# `esxtop-viz list CAPTURE.csv --categories` shows the names.
+category: venv
+	@echo "Charting category '$(CATEGORY)' from $(CSV_FILE)..."
+	./scripts/esxtop-viz category "$(CSV_FILE)" "$(CATEGORY)" --output-dir "$(OUT_DIR)" --format $(FORMAT) $(PLOT_SIZE_OPTS)
 
 # Run the container's VM VMDK text-stats report against a capture on the host.
 #
