@@ -11,16 +11,18 @@ then asks for them group by group (:meth:`CaptureLoad.get`); the first ``get``
 loads every planned column in the same pass and keeps the series until they
 are handed back with :meth:`CaptureLoad.release`.
 
-Memory bound. A kept series costs roughly 100 bytes per sample, so one pass
-over every planned column of a large capture could use more memory than a
-pass per category does. Each pass therefore loads at most
-:data:`DEFAULT_MAX_CELLS` cells (columns x estimated rows; override with
-``max_cells=`` or ``$ESXTOP_LOAD_MAX_CELLS``), but always at least the
-columns asked for. When groups are asked for in the order they were planned
-(every report does), the number of data passes is::
+Memory bound. A kept series costs memory per sample (about 250 bytes per
+cell at peak, measured on a 400 MB capture), so one pass over every planned
+column of a large capture could use more than a pass per category does. The
+series held at any time -- those cached from earlier passes plus the pass
+being loaded -- are therefore capped at :data:`DEFAULT_MAX_CELLS` cells
+(columns x estimated rows; override with ``max_cells=`` or
+``$ESXTOP_LOAD_MAX_CELLS``), except that a pass always loads at least the
+columns it was asked for, which is what the unshared code held. When groups
+are asked for in the order they were planned (every report does), the number
+of data passes is about::
 
-    passes = ceil(planned columns / columns per pass)
-           = ceil(planned columns x rows / budget)       (1 when it all fits)
+    ceil(planned columns x rows / budget)           (1 when it all fits)
 
 and never more than one per ``get`` call, which is what the unshared code did.
 The budget is the knob that trades memory for time; a streaming, column-pruned
@@ -40,7 +42,8 @@ from typing import Dict, Iterable, List, Optional, Sequence
 from . import extractor
 from .extractor import TimeSeriesData
 
-#: Cells (columns x rows) one pass may hold in memory, about 1 GB of series.
+#: Cells (columns x rows) held in memory at once; the largest single
+#: report group on a 400 MB capture (6000 columns x 1600 rows) fits.
 DEFAULT_MAX_CELLS = 10_000_000
 MAX_CELLS_ENV = "ESXTOP_LOAD_MAX_CELLS"
 DEBUG_ENV = "ESXTOP_DEBUG_LOAD"
@@ -149,7 +152,8 @@ class CaptureLoad:
     def _load(self, missing: List[int]) -> None:
         batch = list(missing)
         have = set(batch)
-        room = max(0, self.max_cells // self.rows - len(batch))
+        # Series still cached from an earlier pass count against the budget too.
+        room = max(0, self.max_cells // self.rows - len(batch) - len(self._cache))
         for column in self._planned:
             if room <= 0:
                 break

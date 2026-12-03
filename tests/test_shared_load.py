@@ -112,8 +112,31 @@ def test_budget_caps_the_extra_columns_of_a_pass(capture, passes):
     assert len(passes[0]) == 3
     for column in range(1, 11):
         load.get([column])
+        load.release([column])
     # 10 planned columns at 3 per pass: 4 passes, the documented bound.
     assert load.passes == 4
+
+
+def test_cached_series_count_against_the_budget(capture):
+    rows = estimate_rows(str(capture))
+    load = CaptureLoad(str(capture), max_cells=rows * 12)    # 12 columns at a time
+    load.plan(range(1, 31))
+    held = []
+    real = extractor_module.extract_multiple_columns
+
+    def watching(filename, columns):
+        held.append(len(load._cache) + len(columns))
+        return real(filename, columns)
+
+    extractor_module.extract_multiple_columns = watching
+    try:
+        for start in range(1, 31, 5):
+            group = list(range(start, start + 5))
+            load.get(group)
+            load.release(group)
+    finally:
+        extractor_module.extract_multiple_columns = real
+    assert max(held) <= 12
 
 
 def test_a_request_larger_than_the_budget_still_loads_whole(capture, passes):

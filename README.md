@@ -254,8 +254,8 @@ Reading the CSV is the slow step, so each command reads it as few times as it
 can: `category` makes its chart and its table from one read; `stats`,
 `describe` and the web report read every category, and for `--scope both` /
 `all` / the web "both" every report, in one read, not one per category.
-To keep memory bounded a read holds at most `ESXTOP_LOAD_MAX_CELLS` cells
-(columns x rows, default 10 000 000, roughly 1 GB of series), so a capture
+To keep memory bounded a run holds at most `ESXTOP_LOAD_MAX_CELLS` cells
+(columns x rows, default 10 000 000, roughly 2.5 GB at peak), so a capture
 with more than that is read in `ceil(cells / budget)` reads instead of one;
 raise the value when memory allows, or lower it for a small container. Set
 `ESXTOP_DEBUG_LOAD=1` to print how many reads a run made
