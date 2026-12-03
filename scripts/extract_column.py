@@ -4,7 +4,11 @@ CLI wrapper for esxtop_visualizer.extractor module.
 Maintains backward compatibility with existing Makefile workflows.
 
 Usage:
-    ./scripts/extract_column.py <esxtop-batch.csv> <column_index>
+    ./scripts/extract_column.py <esxtop-batch.csv> <column_index> [output_file]
+
+If output_file is omitted, data is written to col_<column_index>.data (the
+library default). The Makefile passes $(DATA_FILE) so extract and plot share
+one filename: <csv_stem>_col_<id>.data.
 """
 
 import sys
@@ -19,15 +23,16 @@ from esxtop_visualizer.extractor import extract_and_save
 
 def main():
     if len(sys.argv) < 3:
-        print("Usage: extract_column.py <esxtop-batch.csv> <column_index>")
+        print("Usage: extract_column.py <esxtop-batch.csv> <column_index> [output_file]")
         sys.exit(1)
 
     filename = sys.argv[1]
     column_index = int(sys.argv[2])
+    output_file = sys.argv[3] if len(sys.argv) >= 4 else None
 
     try:
-        output_file = extract_and_save(filename, column_index)
-        print(f"Saved output to: {output_file}")
+        saved = extract_and_save(filename, column_index, output_file=output_file)
+        print(f"Saved output to: {saved}")
 
     except FileNotFoundError:
         print(f"Error: File '{filename}' not found.")
