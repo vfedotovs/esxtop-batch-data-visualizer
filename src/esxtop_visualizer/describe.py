@@ -17,7 +17,7 @@ Three reports are provided, each writing text to a stream:
 * :func:`vm_stats_report` -- the non-interactive report the web app and
   ``make docker-stats`` show: overview, then one MIN/AVG/MAX table per VM VMDK
   counter discovered in the header.
-* :func:`pdisk_report` -- physical-disk (``naa.*``) driver latency tables
+* :func:`pdisk_report` -- physical-disk (``naa.*``, ``eui.*``, ``t10.*``) driver latency tables
   (``make describe-pdisk``).
 
 The output is byte-for-byte what the bash scripts printed, including their
@@ -241,7 +241,8 @@ def _column_lines(columns: Sequence[ColumnMetadata]) -> List[Tuple[ColumnMetadat
 
 
 _VMDK_NAME = re.compile(r".*Virtual Disk\((.*)\)\\Average.*")
-_DEVICE_NAME = re.compile(r".*Physical Disk SCSI Device\(([^)]*)\)\\Average.*")
+_DEVICE_NAME = re.compile(r".*Physical Disk (?:SCSI|NVMe) Device\(([^)]*)\)\\Average.*",
+                          re.IGNORECASE)
 
 
 @dataclass
@@ -666,42 +667,71 @@ def vm_stats_report(path: str, out: TextIO, err: Optional[TextIO] = None,
 # Physical disks (was scripts/describe_physical_disk.sh)
 # --------------------------------------------------------------------------
 
-_PDISK_HEADER = re.compile(r".*Physical Disk SCSI Device\(([^)]*)\).*")
+_PDISK_HEADER = re.compile(r".*Physical Disk (?:SCSI|NVMe) Device\(([^)]*)\).*", re.IGNORECASE)
+_PDISK_CATEGORY = re.compile(r"physical disk (?:scsi|nvme) device", re.IGNORECASE)
+
+#: Device-name prefixes the physical-disk report covers. ``naa.`` is an FC/SAS/
+#: iSCSI LUN's NAA identifier, ``eui.`` and ``t10.`` are the other persistent
+#: identifier forms ESXi uses (NVMe namespaces show up as ``eui.*`` or
+#: ``t10.NVMe*``). Not in the list: ``mpx.*`` (local, path-based names).
+#: Extend it with ``ESXTOP_PDISK_PREFIXES`` (comma-separated, replaces the
+#: default) or the ``prefixes`` argument of the library functions.
+DEFAULT_PDISK_PREFIXES = ("naa.", "eui.", "t10.")
+PDISK_PREFIXES_ENV = "ESXTOP_PDISK_PREFIXES"
 
 
-def physical_devices(path: str) -> List[str]:
-    """Distinct ``naa.*`` Physical Disk SCSI Device names in the header, sorted."""
+def pdisk_prefixes(prefixes: Optional[Sequence[str]] = None) -> Tuple[str, ...]:
+    """Device-name prefixes to include: argument, else the environment, else default."""
+    if prefixes is None:
+        raw = os.environ.get(PDISK_PREFIXES_ENV, "")
+        prefixes = [p for p in (item.strip() for item in raw.split(",")) if p]
+    return tuple(p.lower() for p in prefixes) or DEFAULT_PDISK_PREFIXES
+
+
+def _pdisk_device_ok(name: str, prefixes: Sequence[str]) -> bool:
+    return name.lower().startswith(tuple(prefixes))
+
+
+def _prefix_label(prefixes: Sequence[str]) -> str:
+    return "/".join(f"{p}*" for p in prefixes)
+
+
+def physical_devices(path: str, prefixes: Optional[Sequence[str]] = None) -> List[str]:
+    """Distinct Physical Disk device names in the header, sorted.
+
+    Only devices whose name starts with one of ``prefixes`` (default ``naa.``,
+    ``eui.``, ``t10.``; see :data:`DEFAULT_PDISK_PREFIXES`) are returned.
+    """
+    wanted = pdisk_prefixes(prefixes)
     names = set()
     for cell in _first_line(path).split(","):
-        if not re.search("physical disk scsi device", cell, re.IGNORECASE):
-            continue
-        if not re.search(r"naa\.", cell, re.IGNORECASE):
+        if not _PDISK_CATEGORY.search(cell):
             continue
         match = _PDISK_HEADER.match(cell)
-        if match:
+        if match and _pdisk_device_ok(match.group(1), wanted):
             names.add(match.group(1))
     return sorted(names)
 
 
 def _print_pdisk_table(w: _Writer, title: str, lines: List[str]) -> None:
-    rule = "-" * 67
+    rule = "-" * 77
 
     def row(*cells):
-        widths = ((38, True), (9, False), (9, False), (8, False))
+        widths = ((38, True), (9, False), (9, False), (9, False), (8, False))
         return "  ".join(_pad(c, n, left) for c, (n, left) in zip(cells, widths))
 
     w.line()
     w.line(w.bold(title))
     w.line(rule)
-    w.line(row("DEVICE", "AVG ms", "MAX ms", "COLUMN"))
+    w.line(row("DEVICE", "MIN ms", "AVG ms", "MAX ms", "COLUMN"))
     w.line(rule)
     count = nodata = 0
     for line in _sort_rows(lines, descending=True):
-        _key, _min, avg, maximum, col, device, _samples = line.split("\t")
+        _key, minimum, avg, maximum, col, device, _samples = line.split("\t")
         if not device:
             continue
         count += 1
-        w.line(row(device, avg, maximum, col))
+        w.line(row(device, minimum, avg, maximum, col))
         if avg == NO_DATA:
             nodata += 1
     w.line(rule)
@@ -711,32 +741,40 @@ def _print_pdisk_table(w: _Writer, title: str, lines: List[str]) -> None:
     w.line(footer)
 
 
-def _pdisk_select(lines, counter: str) -> SelectedColumns:
-    return _select(
-        lines,
-        lambda text: bool(re.search(r"Physical Disk SCSI Device.*naa\.", text))
-        and counter in text,
-        _DEVICE_NAME, "unknown_device",
-    )
+def _pdisk_select(lines, counter: str,
+                  prefixes: Optional[Sequence[str]] = None) -> SelectedColumns:
+    wanted = pdisk_prefixes(prefixes)
+
+    def keep(text: str) -> bool:
+        match = _DEVICE_NAME.match(text)
+        return bool(match) and _pdisk_device_ok(match.group(1), wanted) and counter in text
+
+    return _select(lines, keep, _DEVICE_NAME, "unknown_device")
 
 
-def _pdisk_columns(lines) -> List[int]:
+def _pdisk_columns(lines, prefixes: Optional[Sequence[str]] = None) -> List[int]:
     """Read then Write driver-latency columns, the order the report reads them."""
     return [column for direction in ("Read", "Write")
-            for column in _pdisk_select(lines, f"Average Driver MilliSec/{direction}").columns]
+            for column in _pdisk_select(
+                lines, f"Average Driver MilliSec/{direction}", prefixes).columns]
 
 
 def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
                  run_dir: Optional[str] = None, top: Optional[int] = None,
                  color: bool = True,
-                 load: Optional[CaptureLoad] = None) -> Dict[str, List[LatencyRow]]:
+                 load: Optional[CaptureLoad] = None,
+                 prefixes: Optional[Sequence[str]] = None) -> Dict[str, List[LatencyRow]]:
     """Physical-disk driver latency report (``make describe-pdisk``).
+
+    Covers devices named ``naa.*``, ``eui.*`` and ``t10.*`` by default (see
+    :data:`DEFAULT_PDISK_PREFIXES`; ``prefixes`` or ``$ESXTOP_PDISK_PREFIXES``
+    override it).
 
     Writes ``<category>.txt`` and ``devices/<device>/<category>.txt`` into the
     run directory. Returns ``{"Read": rows, "Write": rows}``.
 
     Raises:
-        DescribeError: on invalid input, no ``naa.*`` devices, no driver
+        DescribeError: on invalid input, no matching devices, no driver
             latency columns, or no samples.
     """
     w = _Writer(out, err, color)
@@ -744,16 +782,18 @@ def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
     run_dir = resolve_run_dir(path, run_dir)
     top = resolve_top(top)
     load = load or CaptureLoad(path)
+    wanted = pdisk_prefixes(prefixes)
+    label = _prefix_label(wanted)
     rule = "=" * 42
     dash = "-" * 42
     w.line()
-    w.line(w.bold("Physical Disk SCSI Device Analysis (naa.*)"))
+    w.line(w.bold(f"Physical Disk SCSI Device Analysis ({label})"))
     w.line(rule)
-    w.line("\nExtracting Physical Disk SCSI Device list (naa.*)...")
+    w.line(f"\nExtracting Physical Disk SCSI Device list ({label})...")
 
-    devices = physical_devices(path)
+    devices = physical_devices(path, wanted)
     if not devices:
-        raise DescribeError(f"no physical disk SCSI devices (naa.*) found in '{path}'")
+        raise DescribeError(f"no physical disk SCSI devices ({label}) found in '{path}'")
     w.line()
     w.line(w.bold(f"Physical Disk SCSI Devices Found: {sum(1 for d in devices if d)}"))
     w.line(dash)
@@ -762,19 +802,19 @@ def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
     w.line(dash)
 
     lines = _column_lines(parse_csv_header(path))
-    load.plan(_pdisk_columns(lines))
+    load.plan(_pdisk_columns(lines, wanted))
     tables: Dict[str, List[LatencyRow]] = {}
     for direction in ("Read", "Write"):
         counter = f"Average Driver MilliSec/{direction}"
         w.line("\n\n" + rule)
         w.line(f"Creating Physical Disk {direction} Latency Table...")
         w.line(rule)
-        selected = _pdisk_select(lines, counter)
+        selected = _pdisk_select(lines, counter, wanted)
         w.line(f"Found {len(selected.listing)} physical disk {direction.lower()} "
                "latency columns.")
         if not selected.listing:
             raise DescribeError(
-                "no matching columns for Physical Disk SCSI Device (naa.*) "
+                f"no matching columns for Physical Disk SCSI Device ({label}) "
                 f"'{counter}' in '{path}'"
             )
         w.line(f"Extracting {len(selected.columns)} columns in a single pass...")

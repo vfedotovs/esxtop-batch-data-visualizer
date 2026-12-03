@@ -240,7 +240,7 @@ def build_parser() -> argparse.ArgumentParser:
               "MIN/AVG/MAX table for every VM VMDK counter, and/or physical disks.",
               writes="run_dir")
     cmd.add_argument("--scope", choices=("vm", "pdisk", "both"), default="vm",
-                     help="vm: VM VMDK counters (default); pdisk: naa.* devices; both")
+                     help="vm: VM VMDK counters (default); pdisk: naa.*/eui.*/t10.* devices; both")
 
     cmd = add("all", _cmd_all,
               "Full run: stats and a chart for every VM VMDK category, then physical disks.",
