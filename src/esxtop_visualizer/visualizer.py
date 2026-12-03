@@ -418,13 +418,16 @@ def plot_time_series(
         # tight_layout can eat the annotation margin; put it back.
         fig.subplots_adjust(right=0.86)
 
-    if output_file:
-        fig.savefig(output_file, format=resolved_fmt, dpi=100)
-        print(f"Chart saved as {output_file}")
+    try:
+        if output_file:
+            fig.savefig(output_file, format=resolved_fmt, dpi=100)
+            print(f"Chart saved as {output_file}")
 
-    if show:
-        plt.show()
-    else:
+        if show:
+            plt.show()
+    finally:
+        # Always release the figure, even if saving failed or after showing it,
+        # so repeated calls never accumulate pyplot state.
         plt.close(fig)
 
     return fig
