@@ -83,17 +83,31 @@ help:
 	@echo "  WIDTH=$(WIDTH) HEIGHT=$(HEIGHT) SIZE=$(SIZE)"
 	@echo "  REFLINES=$(REFLINES)"
 
-# Set up virtual environment using uv
+# Set up virtual environment using uv.
+# find-column, extract, and plot depend on this target, and it is .PHONY, so
+# it must be idempotent: a second `make venv` (or `make extract` after the
+# first setup) must not fail just because $(VENV_DIR) already exists.
+# `uv venv` without --allow-existing exits 1 in that case (uv 0.13+).
+# When the venv is already present, skip creation so everyday targets stay
+# offline and fast; `make venv` itself still refreshes dependencies.
 venv:
-	@echo "Setting up Python virtual environment using uv..."
 	@if ! command -v uv >/dev/null 2>&1; then \
 		echo "Error: uv is not installed. Install it with: curl -LsSf https://astral.sh/uv/install.sh | sh"; \
 		exit 1; \
 	fi
-	uv venv $(VENV_DIR)
-	uv pip install -r requirements.txt
-	@echo "Virtual environment created at $(VENV_DIR)"
-	@echo "Dependencies installed successfully!"
+	@if [ ! -x "$(PYTHON)" ]; then \
+		echo "Setting up Python virtual environment using uv..."; \
+		uv venv $(VENV_DIR); \
+		uv pip install -r requirements.txt; \
+		echo "Virtual environment created at $(VENV_DIR)"; \
+		echo "Dependencies installed successfully!"; \
+	elif [ "$(filter venv,$(MAKECMDGOALS))" = "venv" ]; then \
+		echo "Refreshing dependencies in existing virtual environment at $(VENV_DIR)..."; \
+		uv pip install -r requirements.txt; \
+		echo "Dependencies installed successfully!"; \
+	else \
+		echo "Using existing virtual environment at $(VENV_DIR)"; \
+	fi
 
 # Step 2: Describe collected batch data from CSV file
 describe:
