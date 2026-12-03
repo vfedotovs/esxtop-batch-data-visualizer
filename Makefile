@@ -30,7 +30,7 @@ OUT_DIR ?= .
 VENV_DIR = .venv
 PYTHON = $(VENV_DIR)/bin/python3
 
-.PHONY: help category describe describe-pdisk docker-stats summarize find-column extract plot plot-save all clean venv clean-venv
+.PHONY: help category describe describe-pdisk docker-stats summarize find-column extract plot plot-save all full-run clean venv clean-venv
 
 # Default target
 help:
@@ -45,6 +45,8 @@ help:
 	@echo "  make category CSV_FILE=<file> CATEGORY=<name> [OUT_DIR=<dir>]"
 	@echo "                    [FORMAT=png|svg] [WIDTH=<n> HEIGHT=<n>|SIZE=WxH]"
 	@echo "                                              - Chart + MIN/AVG/MAX for one category, in one run"
+	@echo "  make full-run CSV_FILE=<file> [RUN_DIR=<dir>] [FORMAT=png|svg] [WIDTH=<n> HEIGHT=<n>|SIZE=WxH]"
+	@echo "                                              - Stats and a chart for every category; failures are skipped, exit 1"
 	@echo "  make docker-stats CSV=<file>               - VM VMDK text stats, in the container"
 	@echo "  make summarize CSV_FILE=<file>             - Summarize categories and counters"
 	@echo "  make find-column CSV_FILE=<file> SEARCH_PATTERN=<pattern>"
@@ -109,6 +111,13 @@ describe-pdisk: venv
 category: venv
 	@echo "Charting category '$(CATEGORY)' from $(CSV_FILE)..."
 	./scripts/esxtop-viz category "$(CSV_FILE)" "$(CATEGORY)" --output-dir "$(OUT_DIR)" --format $(FORMAT) $(PLOT_SIZE_OPTS)
+
+# Full run: stats and a chart for every VM VMDK category (plus physical-disk
+# stats) in one per-run directory. A failing category is skipped and the
+# target exits non-zero.
+full-run: venv
+	@echo "Full run of $(CSV_FILE)..."
+	./scripts/esxtop-viz all "$(CSV_FILE)" $(RUN_DIR) --format $(FORMAT) $(PLOT_SIZE_OPTS)
 
 # Run the container's VM VMDK text-stats report against a capture on the host.
 #

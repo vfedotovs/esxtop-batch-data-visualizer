@@ -232,7 +232,7 @@ implementation (`esxtop_visualizer.describe`). Its CLI is installed as
 | `esxtop-viz list CAPTURE.csv [--pattern RE] [--categories]` | Header columns, or `vm<TAB>vmdk<TAB>counter` categories | `scripts/find_column_idx.py` |
 | `esxtop-viz chart CAPTURE.csv COLUMN [--scale S] [--format png|svg] [--size WxH]` | Extracts one column and saves `esxtop_col_N.png` (or `.svg`). Min/max/avg reference lines are on by default (`--no-reference-lines` to hide). | `extract` + `plot-save` |
 | `esxtop-viz category CAPTURE.csv NAME [-o DIR] [--lines N] [--format png|svg] [--size WxH]` | One run: `NAME.png` (or `.svg`) chart with a counter-and-unit y-axis (top `N` instances, default 10; no min/max/avg lines, since those would be 3 per instance and hide the data) **and** the MIN/AVG/MAX table, printed and saved as `NAME.txt`. Unknown `NAME` exits 2 with the closest names and writes nothing | `make category CATEGORY=...` |
-| `esxtop-viz all CAPTURE.csv [RUN_DIR]` | `stats` for VMs, then for physical disks | web "both" |
+| `esxtop-viz all CAPTURE.csv [RUN_DIR] [--no-charts] [--lines N] [--format png|svg] [--size WxH]` | Full run: `stats` for VMs, then for physical disks, then a chart for every VM VMDK category (`make full-run`). See [Full run](#full-run-esxtop-viz-all) | web "both" |
 
 `describe`, `stats` and `all` write the per-run directory described above
 (`RUN_DIR`, else `$ESXTOP_RUN_DIR`, else `<capture>_report_<time>`; `--top N`
@@ -247,6 +247,22 @@ honouring `--format` and `--size`/`--width`/`--height` too. The three `scripts/d
 remain as one-line wrappers so existing commands and Makefile targets keep
 working; the original bash is kept for reference, and for the parity tests,
 in `legacy/bash/`.
+
+### Full run (`esxtop-viz all`)
+
+`esxtop-viz all CAPTURE.csv [RUN_DIR]` (or `make full-run CSV_FILE=... [RUN_DIR=...]`)
+writes the MIN/AVG/MAX text for every VM VMDK category and a chart for it, into
+one per-run directory:
+
+    <run_dir>/<category>.txt / .png                  all instances (chart: top --lines, default 10)
+    <run_dir>/<vm>/<vmdk>/<category>.txt / .png      one instance (the --top highest averages)
+    <run_dir>/<vm>/rollup/<category>.txt / .png      the VM-level instance
+
+Every counter the capture carries is a category (latency, commands/s, MBytes/s ...).
+`--no-charts` gives the text only; `--format`, `--size`, `--width`/`--height` style the
+images as for `category`. A category that fails to extract or render is logged and
+skipped, nothing is written for it, the rest of the run finishes, a failure summary
+goes to stderr and the exit status is 1.
 
 ### One read of the capture per run
 
