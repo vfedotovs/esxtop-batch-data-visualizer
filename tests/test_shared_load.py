@@ -169,6 +169,13 @@ def test_estimate_rows_falls_back_for_a_header_only_or_missing_file(tmp_path):
     assert estimate_rows(str(tmp_path / "missing.csv")) == 1000
 
 
+def test_default_budget_reads_a_417mb_capture_in_one_pass_and_a_1gb_one_in_three():
+    # 34 516 columns x 1 600 rows is the ~417 MB benchmark capture; x 4 136
+    # rows is the 1 GB one. Series are 8-byte doubles, so the budget is ~0.5 GB.
+    assert 34_516 * 1_600 <= DEFAULT_MAX_CELLS
+    assert -(-34_516 * 4_136 // DEFAULT_MAX_CELLS) == 3
+
+
 def test_max_cells_setting(monkeypatch):
     monkeypatch.delenv("ESXTOP_LOAD_MAX_CELLS", raising=False)
     assert resolve_max_cells() == DEFAULT_MAX_CELLS

@@ -11,9 +11,11 @@ then asks for them group by group (:meth:`CaptureLoad.get`); the first ``get``
 loads every planned column in the same pass and keeps the series until they
 are handed back with :meth:`CaptureLoad.release`.
 
-Memory bound. A kept series costs memory per sample (about 250 bytes per
-cell at peak, measured on a 400 MB capture), so one pass over every planned
-column of a large capture could use more than a pass per category does. The
+Memory bound. A kept series costs memory per sample -- 8 bytes in the
+``array('d')`` store of the streaming reader (issue #62), about 10 bytes per
+cell at peak once the rest of the process is counted, measured on a 1 GB
+capture -- so one pass over every planned column of a very large capture could
+still use more than a pass per category does. The
 series held at any time -- those cached from earlier passes plus the pass
 being loaded -- are therefore capped at :data:`DEFAULT_MAX_CELLS` cells
 (columns x estimated rows; override with ``max_cells=`` or
@@ -25,9 +27,9 @@ of data passes is about::
     ceil(planned columns x rows / budget)           (1 when it all fits)
 
 and never more than one per ``get`` call, which is what the unshared code did.
-The budget is the knob that trades memory for time; a streaming, column-pruned
-reader (issue #62) lowers the cost per cell and so raises how much one pass
-can hold.
+The budget is the knob that trades memory for time. The default holds a
+~400 MB capture (about 55 million cells) in one pass at under 0.5 GB peak, and
+keeps a 1 GB capture (about 143 million cells, three passes) under about 1 GB.
 
 ``passes`` counts the data passes (the counter the tests and the
 ``ESXTOP_DEBUG_LOAD=1`` line of ``esxtop-viz`` report). The light capture
@@ -42,9 +44,12 @@ from typing import Dict, Iterable, List, Optional, Sequence
 from . import extractor
 from .extractor import TimeSeriesData
 
-#: Cells (columns x rows) held in memory at once; the largest single
-#: report group on a 400 MB capture (6000 columns x 1600 rows) fits.
-DEFAULT_MAX_CELLS = 10_000_000
+#: Cells (columns x rows) held in memory at once. Sized for the 8-byte
+#: samples of the streaming reader: 64 million cells is about 0.5 GB of series,
+#: which loads a ~417 MB capture (34 516 columns x 1 600 rows = 55 million
+#: cells) in one pass and keeps a 1 GB capture under about 1 GB peak RSS. (The
+#: previous 10 million was sized for dict storage at ~250 bytes per cell.)
+DEFAULT_MAX_CELLS = 64_000_000
 MAX_CELLS_ENV = "ESXTOP_LOAD_MAX_CELLS"
 DEBUG_ENV = "ESXTOP_DEBUG_LOAD"
 
