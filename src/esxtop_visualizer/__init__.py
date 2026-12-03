@@ -35,6 +35,10 @@ from .parser import (
 # Public API exports from extractor module
 from .extractor import (
     TimeSeriesData,
+    NoSamplesError,
+    ColumnIndexError,
+    parse_timestamp,
+    format_timestamp,
     SeriesStats,
     numeric_samples,
     series_stats,
@@ -68,6 +72,10 @@ __all__ = [
     "print_summary",
     # Extractor
     "TimeSeriesData",
+    "NoSamplesError",
+    "ColumnIndexError",
+    "parse_timestamp",
+    "format_timestamp",
     "SeriesStats",
     "numeric_samples",
     "series_stats",
