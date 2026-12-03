@@ -360,15 +360,14 @@ def test_describe_web_fails_when_no_samples(tmp_path):
 
 
 def test_web_app_reports_failure_when_no_samples(tmp_path):
-    """app.run_describe_script (the web/JSON path) turns that into success=False."""
+    """app.run_analysis (the web/JSON path) turns that into success=False."""
     pytest.importorskip("flask")
     sys.path.insert(0, str(ROOT))
     import app as web_app
 
     csv_path = write_capture(tmp_path / "c.csv", UNRECOGNISED)
 
-    result = web_app.run_describe_script(csv_path, ROOT / "scripts",
-                                         "describe_extop_web.sh")
+    result = web_app.run_analysis(csv_path, "describe", str(tmp_path))
 
     assert result["success"] is False
-    assert "no data points" in result["error"].lower()
+    assert "no data points" in " ".join(result["errors"]).lower()

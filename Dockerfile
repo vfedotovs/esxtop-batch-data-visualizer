@@ -62,9 +62,9 @@ EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')" || exit 1
 
-# Run the application under gunicorn. Sync workers handle one request each, so
-# the per-request os.chdir() in app.py cannot race between concurrent uploads.
-# The timeout exceeds the 300s analysis timeout enforced inside app.py.
+# Run the application under gunicorn. The reports run in-process and write to
+# each upload's own directory by explicit path (no os.chdir), so requests do
+# not share state. The worker timeout bounds a long analysis.
 CMD ["gunicorn", \
      "--bind", "0.0.0.0:5000", \
      "--workers", "2", \
