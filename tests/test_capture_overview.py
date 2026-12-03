@@ -379,7 +379,11 @@ def test_describe_scripts_show_the_python_overview(tmp_path, script):
 def test_describe_scripts_do_not_scan_the_file_with_shell_tools(script):
     text = (ROOT / "scripts" / script).read_text()
 
-    assert "capture_overview.py" in text
+    # The scripts are thin wrappers over esxtop-viz (#42); the overview they
+    # print comes from capture_overview() inside esxtop_visualizer.describe.
+    assert "esxtop-viz" in text
+    describe_py = (ROOT / "src" / "esxtop_visualizer" / "describe.py").read_text()
+    assert "from .summary import CaptureOverview, capture_overview" in describe_py
     assert "TS_GREP_RE" not in text
     assert "timestamp_epoch" not in text
     assert "date -d" not in text
