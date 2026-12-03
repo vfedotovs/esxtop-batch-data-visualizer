@@ -164,3 +164,98 @@ def test_index_escapes_file_names_in_template(client):
     assert '${name}</a>' not in html
     # Selected-file display already uses textContent, not innerHTML.
     assert 'fileName.textContent' in html
+
+
+def test_download_returns_404_for_missing_file(client):
+    test_client, output = client
+    job = output / 'tmpjob1'
+    job.mkdir()
+
+    response = test_client.get('/download/tmpjob1/missing.png')
+    assert response.status_code == 404
+    assert 'not found' in response.get_json()['error'].lower()
+
+
+def test_download_rejects_symlink_escaping_output_folder(client, tmp_path):
+    test_client, output = client
+    secret = tmp_path / 'secret.txt'
+    secret.write_text('should-not-be-served')
+
+    job = output / 'tmpjob1'
+    job.mkdir()
+    (job / 'report.png').symlink_to(secret)
+
+    response = test_client.get('/download/tmpjob1/report.png')
+    assert response.status_code in (400, 404)
+    if response.data:
+        assert b'should-not-be-served' not in response.data
+
+
+def test_path_inside_root_rejects_escape_and_empty_parts(tmp_path):
+    root = tmp_path / 'output'
+    root.mkdir()
+
+    inside = webapp.path_inside_root(root, 'report.png')
+    assert inside == (root / 'report.png').resolve()
+
+    assert webapp.path_inside_root(root, '..', 'secret.txt') is None
+    assert webapp.path_inside_root(root, '') is None
+    assert webapp.path_inside_root(root, '.') is None
+    assert webapp.sanitize_basename('../etc/passwd.csv') == 'etc_passwd.csv'
+    assert webapp.sanitize_basename('..') == ''
+    assert webapp.sanitize_basename('') == ''
+
+
+def test_path_inside_root_rejects_symlink_outside(tmp_path):
+    root = tmp_path / 'output'
+    root.mkdir()
+    secret = tmp_path / 'secret.txt'
+    secret.write_text('nope')
+    (root / 'link.png').symlink_to(secret)
+
+    assert webapp.path_inside_root(root, 'link.png') is None
+
+
+def _compose_lines_without_comments():
+    text = (REPO_ROOT / 'docker-compose.yml').read_text(encoding='utf-8')
+    lines = []
+    for raw in text.splitlines():
+        stripped = raw.split('#', 1)[0].rstrip()
+        if stripped.strip():
+            lines.append(stripped)
+    return lines
+
+
+def test_compose_defaults_bind_loopback_and_limit_resources():
+    """Lock the compose defaults from issue #38 without requiring Docker."""
+    lines = _compose_lines_without_comments()
+    body = '\n'.join(lines)
+
+    assert '127.0.0.1:5000:5000' in body
+    # A bare all-interfaces publish must not be the default mapping.
+    assert '"5000:5000"' not in body
+    assert "'5000:5000'" not in body
+
+    mem = None
+    pids = None
+    for line in lines:
+        key, _, value = line.strip().partition(':')
+        if key == 'mem_limit':
+            mem = value.strip()
+        elif key == 'pids_limit':
+            pids = value.strip()
+
+    assert mem, 'docker-compose.yml must set mem_limit'
+    assert pids, 'docker-compose.yml must set pids_limit'
+    assert mem.endswith(('b', 'k', 'm', 'g')) or mem.isdigit()
+    assert int(''.join(ch for ch in mem if ch.isdigit())) > 0
+    assert int(pids) > 0
+
+
+def test_readme_documents_bind_and_limit_overrides():
+    readme = (REPO_ROOT / 'README.md').read_text(encoding='utf-8')
+    assert '127.0.0.1:5000' in readme
+    assert 'docker-compose.override.yml' in readme
+    assert 'mem_limit' in readme
+    assert 'pids_limit' in readme
+    assert '1 GB' in readme or '1GB' in readme or '~1 GB' in readme
