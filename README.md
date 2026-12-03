@@ -151,6 +151,7 @@ Override `IMAGE=` to run a published tag instead of a locally built one.
    ├── index.txt                          # files in this run
    ├── Average_MilliSec_Write.txt         # every instance, worst first (one per category)
    ├── <vm>/<vmdk>/<category>.txt         # the worst instances of each category
+   ├── <vm>/<vmdk>/Average_MilliSec_{Read,Write}.png  # per-VMDK latency charts (`all`, #50)
    ├── <vm>/rollup/<category>.txt         # a VM-level rollup instance
    └── devices/<device>/<category>.txt    # physical disks (describe_physical_disk.sh)
    ```

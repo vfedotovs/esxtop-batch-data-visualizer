@@ -50,9 +50,12 @@ def test_stats_scopes(tmp_path, capsys, monkeypatch):
     assert "Found 7 VM VMDK stat categories." in vm_out
     assert "PHYSICAL DISK WRITE LATENCY" in pdisk_out and "SCOPE" not in pdisk_out
     # The index is rewritten at the end of each report, so the file counts in
-    # the "Results written" lines grow; the rest of the output is the same.
+    # the "Results written" lines grow; `all` then appends the #50 latency-chart
+    # summary. The stats and pdisk bodies are otherwise the same.
     results = re.compile(r"\nResults written to run \(\d+ files\)\n")
-    assert results.sub("", all_out) == results.sub("", vm_out + pdisk_out)
+    assert results.sub("", vm_out) in results.sub("", all_out)
+    assert results.sub("", pdisk_out) in results.sub("", all_out)
+    assert "read/write latency charts" in all_out
 
 
 def test_all_shares_one_default_run_dir(tmp_path, capsys, monkeypatch):
