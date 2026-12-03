@@ -37,6 +37,9 @@ dev = [
     "pytest-cov>=4.1.0",
 ]
 
+[project.scripts]
+esxtop-viz = "esxtop_visualizer.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
