@@ -103,12 +103,12 @@ summarize: venv
 # Step 3: Extract data column index id of interest
 find-column: venv
 	@echo "Finding column index matching pattern: $(SEARCH_PATTERN)"
-	$(PYTHON) ./scripts/find_column_idx.py $(CSV_FILE) --limit 10 | grep -E -B 4 "$(SEARCH_PATTERN)"
+	$(PYTHON) ./scripts/find_column_idx.py $(CSV_FILE) | grep -E -B 4 "$(SEARCH_PATTERN)"
 
 # Step 4: Extract time series data from the chosen column
 extract: venv
 	@echo "Extracting time series data from column $(COL_ID)..."
-	$(PYTHON) scripts/extract_column.py $(CSV_FILE) $(COL_ID)
+	$(PYTHON) scripts/extract_column.py $(CSV_FILE) $(COL_ID) $(DATA_FILE)
 	@echo "Data saved to $(DATA_FILE)"
 
 # Step 5: Plot the time series data (interactive)

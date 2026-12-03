@@ -1,6 +1,8 @@
 
 # Ignore all .csv files including hidden ones
 *.csv
+# Committed test fixtures
+!tests/fixtures/*.csv
 
 
 # Ignore all .png files
