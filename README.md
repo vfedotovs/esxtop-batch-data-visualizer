@@ -211,10 +211,12 @@ esxtop-batch-data-visualizer/
 ├── src/esxtop_visualizer/   # Core library modules
 │   ├── parser.py            # CSV parsing
 │   ├── extractor.py         # Data extraction
+│   ├── summary.py           # Capture overview (host, samples, time range)
 │   └── visualizer.py        # Plotting
 ├── scripts/                 # CLI tools
 │   ├── find_column_idx.py
 │   ├── extract_column.py
+│   ├── capture_overview.py  # Capture overview; --json for tools
 │   ├── visualize_data.py
 │   ├── describe_extop.sh
 │   └── describe_physical_disk.sh
