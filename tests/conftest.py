@@ -43,6 +43,7 @@ if str(SRC_PATH) not in sys.path:
     sys.path.insert(0, str(SRC_PATH))
 
 REPO_ROOT = Path(__file__).parent.parent
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
 DESCRIBE_SCRIPT = REPO_ROOT / "scripts" / "describe_extop_web.sh"
 
 # Primary entry point named by the --list-categories issue; the sibling script

@@ -55,10 +55,73 @@ def test_parse_csv_header_file_not_found():
         parse_csv_header("nonexistent_file.csv")
 
 
-# TODO: Add tests with actual sample CSV data
-# - test_parse_csv_header_with_sample_data()
-# - test_find_columns_by_pattern_with_sample_data()
-# - test_print_column_info_output()
+from tests.conftest import FIXTURES_DIR  # noqa: E402
+
+STANDARD_US_CSV = FIXTURES_DIR / "standard_us.csv"
+
+
+def test_parse_csv_header_with_sample_data():
+    """Committed standard-US fixture parses into expected hosts, categories and counters."""
+    columns = parse_csv_header(str(STANDARD_US_CSV))
+
+    # The PDH-CSV timestamp column is skipped, so the first data column is index 1.
+    assert [col.index for col in columns] == list(range(1, 9))
+    assert all(col.host == "esx01.example.com" for col in columns)
+
+    vmdk = [col for col in columns if "Virtual Disk" in col.category]
+    naa = [col for col in columns if "naa." in col.original]
+    assert len(vmdk) == 5
+    assert len(naa) == 3
+    assert all("Physical Disk SCSI Device(naa." in col.category for col in naa)
+
+    write_latency = next(
+        col for col in columns
+        if col.category == "Virtual Disk(VM0:scsi0:0)"
+        and col.counter == "Average MilliSec/Write"
+    )
+    assert write_latency.index == 2
+    assert write_latency.get_friendly_name() == (
+        "VM0:scsi0:0 - Average MilliSec/Write"
+    )
+
+
+def test_find_columns_by_pattern_with_sample_data():
+    """Pattern search on the committed fixture finds VMDK and naa.* columns."""
+    naa = find_columns_by_pattern(str(STANDARD_US_CSV), r"naa\.")
+    assert [col.index for col in naa] == [6, 7, 8]
+    assert {col.counter for col in naa} == {
+        "Average Driver MilliSec/Read",
+        "Average Driver MilliSec/Write",
+    }
+
+    vmdk0 = find_columns_by_pattern(
+        str(STANDARD_US_CSV), r"Virtual Disk\(VM0:scsi0:0\)"
+    )
+    assert len(vmdk0) == 3
+    assert all("VM0:scsi0:0" in col.category for col in vmdk0)
+
+    # Physical-disk "Average Driver MilliSec/Write" must not match this pattern.
+    writes = find_columns_by_pattern(str(STANDARD_US_CSV), r"Average MilliSec/Write")
+    assert len(writes) == 3
+    assert all("Virtual Disk" in col.category for col in writes)
+
+
+def test_print_column_info_output(capsys):
+    """Compact and verbose print_column_info match the current format."""
+    columns = parse_csv_header(str(STANDARD_US_CSV))
+    column = columns[0]
+
+    print_column_info(column, verbose=False)
+    compact = capsys.readouterr().out
+    assert compact == f"Column {column.index} RAW {column.original}' \n"
+
+    print_column_info(column, verbose=True)
+    verbose = capsys.readouterr().out
+    assert f"Column {column.index}:" in verbose
+    assert f"  Host:     {column.host}" in verbose
+    assert f"  Category: {column.category}" in verbose
+    assert f"  Counter:  {column.counter}" in verbose
+    assert f"  Raw:      {column.original}" in verbose
 
 
 # ===========================================================================

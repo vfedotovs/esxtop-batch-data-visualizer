@@ -49,8 +49,73 @@ def test_load_data_file_not_found():
         load_data_file("nonexistent_file.data")
 
 
-# TODO: Add tests with actual sample data files
-# - test_load_data_file_with_sample_data()
-# - test_load_data_file_with_scaling()
-# - test_plot_time_series_basic()
-# - test_plot_time_series_empty_data()
+from datetime import datetime
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+from esxtop_visualizer.extractor import extract_and_save
+from tests.conftest import FIXTURES_DIR  # noqa: E402
+
+STANDARD_US_CSV = FIXTURES_DIR / "standard_us.csv"
+
+
+def _extracted_data_file(tmp_path, column_index=2):
+    """Extract a committed fixture column to a .data file in tmp_path."""
+    output = tmp_path / f"col_{column_index}.data"
+    extract_and_save(
+        str(STANDARD_US_CSV),
+        column_index,
+        output_file=str(output),
+        column_title="VM0:scsi0:0 - Average MilliSec/Write",
+    )
+    return output
+
+
+def test_load_data_file_with_sample_data(tmp_path):
+    """load_data_file reads timestamps and values written by the extractor."""
+    data_file = _extracted_data_file(tmp_path)
+    timestamps, values = load_data_file(str(data_file))
+
+    assert timestamps[0] == datetime(2026, 11, 1, 10, 0, 0)
+    assert timestamps[-1] == datetime(2026, 11, 1, 10, 0, 10)
+    assert len(timestamps) == 6
+    assert values == [2.00, 2.25, 2.50, 2.75, 3.00, 3.25]
+
+
+def test_load_data_file_with_scaling(tmp_path):
+    """scale multiplies every loaded sample."""
+    data_file = _extracted_data_file(tmp_path)
+    _timestamps, values = load_data_file(str(data_file), scale=100.0)
+    assert values == [200.0, 225.0, 250.0, 275.0, 300.0, 325.0]
+
+
+def test_plot_time_series_basic(tmp_path):
+    """Round-trip: fixture CSV -> .data -> PNG written with the Agg backend."""
+    data_file = _extracted_data_file(tmp_path)
+    timestamps, values = load_data_file(str(data_file))
+    png = tmp_path / "esxtop_col_2.png"
+
+    try:
+        plot_time_series(
+            timestamps,
+            values,
+            title=generate_title(str(data_file)),
+            output_file=str(png),
+            show=False,
+        )
+    finally:
+        plt.close("all")
+
+    assert png.is_file()
+    assert png.stat().st_size > 0
+    assert png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    # Metadata title from the companion .meta file should win over the filename.
+    assert generate_title(str(data_file)) == "VM0:scsi0:0 - Average MilliSec/Write"
+
+
+def test_plot_time_series_empty_data():
+    """plot_time_series rejects an empty series."""
+    with pytest.raises(ValueError, match="No data to plot"):
+        plot_time_series([], [], title="empty", show=False)
