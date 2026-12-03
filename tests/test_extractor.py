@@ -72,25 +72,6 @@ ISO_CSV = FIXTURES_DIR / "iso_timestamps.csv"
 COL2_VALUES = [2.00, 2.25, 2.50, 2.75, 3.00, 3.25]
 
 
-def _extractor_recognizes(timestamp: str) -> bool:
-    """True when the extractor treats ``timestamp`` as a timestamp cell.
-
-    Current main only matches ``MM/DD/YYYY HH:MM:SS``. Issue #35 / PR #30
-    adds ``parse_timestamp`` (fractional seconds and ISO 8601). These
-    committed fixtures are the regression net for that change, so the
-    assertions below accept both behaviours until #35 lands.
-    """
-    try:
-        from esxtop_visualizer.extractor import parse_timestamp
-    except ImportError:
-        parse_timestamp = None
-    else:
-        return parse_timestamp(timestamp) is not None
-
-    from esxtop_visualizer.extractor import TIMESTAMP_PATTERN
-    return bool(TIMESTAMP_PATTERN.fullmatch(timestamp))
-
-
 def test_extract_column_data_with_sample_csv():
     """Extractor reads standard US timestamps and values from the committed fixture."""
     # Column 2 is Virtual Disk(VM0:scsi0:0)\Average MilliSec/Write
@@ -129,11 +110,10 @@ def test_extract_column_data_short_rows():
 
 
 @pytest.mark.parametrize(
-    "csv_path, sample_ts, expected_us_timestamps",
+    "csv_path, expected_us_timestamps",
     [
         (
             MILLISECOND_CSV,
-            "11/01/2026 10:00:00.123",
             [
                 "11/01/2026 10:00:00.123000",
                 "11/01/2026 10:00:02.123000",
@@ -145,7 +125,6 @@ def test_extract_column_data_short_rows():
         ),
         (
             ISO_CSV,
-            "2026-11-01T10:00:00",
             [
                 "11/01/2026 10:00:00",
                 "11/01/2026 10:00:02",
@@ -159,20 +138,14 @@ def test_extract_column_data_short_rows():
     ids=["millisecond", "iso"],
 )
 def test_extract_column_data_extended_timestamp_fixtures(
-    csv_path, sample_ts, expected_us_timestamps
+    csv_path, expected_us_timestamps
 ):
     """Millisecond and ISO fixtures extract the same column-2 values as the US fixture.
 
-    On current main the extractor does not recognise these spellings, so the
-    series is empty. After #35 the values are returned and timestamps are
-    normalised to ``MM/DD/YYYY HH:MM:SS[.ffffff]``.
+    Timestamps are normalised to ``MM/DD/YYYY HH:MM:SS[.ffffff]``.
     """
     series = extract_column_data(str(csv_path), 2)
     points = list(series)
-
-    if not _extractor_recognizes(sample_ts):
-        assert points == []
-        return
 
     assert [value for _, value in points] == COL2_VALUES
     assert [ts for ts, _ in points] == expected_us_timestamps

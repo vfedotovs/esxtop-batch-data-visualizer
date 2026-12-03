@@ -63,25 +63,12 @@ MILLISECOND_CSV = FIXTURES_DIR / "millisecond_timestamps.csv"
 ISO_CSV = FIXTURES_DIR / "iso_timestamps.csv"
 
 ROUND_TRIP_FIXTURES = {
-    "us": (STANDARD_US_CSV, "11/01/2026 10:00:00"),
-    "millisecond": (MILLISECOND_CSV, "11/01/2026 10:00:00.123"),
-    "iso": (ISO_CSV, "2026-11-01T10:00:00"),
+    "us": STANDARD_US_CSV,
+    "millisecond": MILLISECOND_CSV,
+    "iso": ISO_CSV,
 }
 
 COL2_VALUES = [2.00, 2.25, 2.50, 2.75, 3.00, 3.25]
-
-
-def _extractor_recognizes(timestamp: str) -> bool:
-    """True when the extractor treats ``timestamp`` as a timestamp cell."""
-    try:
-        from esxtop_visualizer.extractor import parse_timestamp
-    except ImportError:
-        parse_timestamp = None
-    else:
-        return parse_timestamp(timestamp) is not None
-
-    from esxtop_visualizer.extractor import TIMESTAMP_PATTERN
-    return bool(TIMESTAMP_PATTERN.fullmatch(timestamp))
 
 
 def _extracted_data_file(tmp_path, column_index=2, csv_path=STANDARD_US_CSV):
@@ -140,18 +127,8 @@ def test_plot_time_series_basic(tmp_path):
 
 @pytest.mark.parametrize("label", ["us", "millisecond", "iso"])
 def test_plot_time_series_round_trip_timestamp_fixtures(tmp_path, label):
-    """Round-trip each committed timestamp fixture: CSV -> .data -> PNG.
-
-    Millisecond and ISO fixtures need the #35 extractor (and visualizer
-    loader) before a series is produced; until then the extraction is empty
-    and there is nothing to plot.
-    """
-    csv_path, sample_ts = ROUND_TRIP_FIXTURES[label]
-    if not _extractor_recognizes(sample_ts):
-        series_path = _extracted_data_file(tmp_path, csv_path=csv_path)
-        assert series_path.read_text(encoding="utf-8") == ""
-        return
-
+    """Round-trip each committed timestamp fixture: CSV -> .data -> PNG."""
+    csv_path = ROUND_TRIP_FIXTURES[label]
     data_file = _extracted_data_file(tmp_path, csv_path=csv_path)
     timestamps, values = load_data_file(str(data_file))
     png = tmp_path / f"esxtop_col_2_{label}.png"
