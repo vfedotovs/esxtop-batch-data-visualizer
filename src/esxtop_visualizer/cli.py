@@ -9,7 +9,8 @@ Subcommands (plan.md PM-C.1)::
                                                   MIN/AVG/MAX per discovered counter
     esxtop-viz list     CAPTURE.csv [--pattern RE] [--limit N] [--categories]
                                                   columns (or VM VMDK categories)
-    esxtop-viz chart    CAPTURE.csv COLUMN [--scale S] [--output PNG] [--show]
+    esxtop-viz chart    CAPTURE.csv COLUMN [--scale S] [--output FILE]
+                        [--format png|svg] [--size WxH] [--no-reference-lines] [--show]
                                                   extract one column and chart it
     esxtop-viz all      CAPTURE.csv [RUN_DIR]     stats for VMs and physical disks
 
@@ -18,7 +19,11 @@ directory (layout: :mod:`esxtop_visualizer.report`): ``RUN_DIR``, else
 ``$ESXTOP_RUN_DIR``, else ``<capture>_report_<YYYYmmdd-HHMMSS>`` in the current
 directory, created on the first write. ``--top N`` (or ``$ESXTOP_REPORT_TOP``,
 default 20, 0 = all) sets how many per-instance files each category gets.
-``chart`` writes ``col_N.data`` and the PNG into ``--output-dir`` (default: .).
+``chart`` writes ``col_N.data`` and the chart (PNG by default, SVG with
+``--format svg``) into ``--output-dir`` (default: .). ``--size WxH`` or
+``--width``/``--height`` set the figure size in inches (default 12x6).
+Min, max and average are drawn as annotated reference lines unless
+``--no-reference-lines`` is given.
 Run as ``esxtop-viz`` once the package is installed, or
 ``python -m esxtop_visualizer`` from a checkout.
 
@@ -108,7 +113,7 @@ def _cmd_list(args) -> int:
 
 
 def _cmd_chart(args) -> int:
-    from .visualizer import visualize
+    from .visualizer import generate_output_filename, visualize
 
     output_dir = _output_dir(args)
     by_index = {c.index: c for c in parse_csv_header(args.csv)}
@@ -118,8 +123,21 @@ def _cmd_chart(args) -> int:
         output_file=os.path.join(output_dir, f"col_{args.column}.data"),
         column_title=title,
     )
-    output = args.output or os.path.join(output_dir, f"esxtop_col_{args.column}.png")
-    visualize(data_file, scale=args.scale, output_file=output, show=args.show)
+    default_name = generate_output_filename(
+        f"col_{args.column}.data", fmt=args.fmt or "png"
+    )
+    output = args.output or os.path.join(output_dir, default_name)
+    visualize(
+        data_file,
+        scale=args.scale,
+        output_file=output,
+        show=args.show,
+        fmt=args.fmt,
+        size=args.size,
+        width=args.width,
+        height=args.height,
+        reference_lines=args.reference_lines,
+    )
     return 0
 
 
@@ -182,11 +200,22 @@ def build_parser() -> argparse.ArgumentParser:
     cmd.add_argument("--categories", action="store_true",
                      help='print "vm<TAB>vmdk<TAB>counter" per VM VMDK category')
 
-    cmd = add("chart", _cmd_chart, "Extract one column and save its chart as PNG.",
+    cmd = add("chart", _cmd_chart, "Extract one column and save its chart (PNG or SVG).",
               writes="output_dir")
     cmd.add_argument("column", type=int, help="zero-based column index (see `list`)")
     cmd.add_argument("--scale", type=float, default=1.0, help="multiply values by this")
-    cmd.add_argument("--output", help="PNG path (default: OUTPUT_DIR/esxtop_col_N.png)")
+    cmd.add_argument("--output", help="chart path (default: OUTPUT_DIR/esxtop_col_N.png or .svg)")
+    cmd.add_argument("--format", dest="fmt", choices=("png", "svg"),
+                     help="image format (default: taken from --output, else png)")
+    cmd.add_argument("--width", type=float, help="chart width in inches (default: 12)")
+    cmd.add_argument("--height", type=float, help="chart height in inches (default: 6)")
+    cmd.add_argument("--size", help="chart size as WIDTHxHEIGHT inches (e.g. 12x6)")
+    ref = cmd.add_mutually_exclusive_group()
+    ref.add_argument("--reference-lines", dest="reference_lines", action="store_true",
+                     help="draw annotated min/max/avg lines (the default)")
+    ref.add_argument("--no-reference-lines", dest="reference_lines", action="store_false",
+                     help="do not draw min, max and average reference lines")
+    cmd.set_defaults(reference_lines=True)
     cmd.add_argument("--show", action="store_true", help="also open an interactive window")
     return parser
 

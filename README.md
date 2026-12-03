@@ -21,6 +21,10 @@ make plot DATA_FILE=esxtop_batch_data_col_51446.data SCALE=1.0
 
 # Or save to PNG
 make plot-save CSV_FILE=esxtop_batch_data.csv COL_ID=51446 SCALE=1.0
+
+# SVG, a custom size (inches), or hide the min/max/avg reference lines
+make plot-save DATA_FILE=esxtop_batch_data_col_51446.data FORMAT=svg SIZE=12x6
+make plot-save DATA_FILE=esxtop_batch_data_col_51446.data REFLINES=0
 ```
 
 ### Using Docker (Web Interface)
@@ -195,9 +199,21 @@ Override `IMAGE=` to run a published tag instead of a locally built one.
    # Interactive plot
    python3 scripts/visualize_data.py col_51446.data --scale 1.0
 
-   # Save to PNG
+   # Save to PNG (min/max/avg reference lines are drawn by default)
    python3 scripts/visualize_data.py col_51446.data --scale 1.0 -o output.png --no-show
+
+   # SVG, a custom size in inches, or no reference lines
+   python3 scripts/visualize_data.py col_51446.data -o output.svg --format svg --size 12x6 --no-show
+   python3 scripts/visualize_data.py col_51446.data -o output.png --no-reference-lines --no-show
    ```
+
+   The y-axis is labelled with the counter name and its unit (taken from the
+   companion `.meta` file, for example `Average MilliSec/Write (ms)`). The
+   x-axis stays on the CSV timestamp. `--format` is `png` or `svg` (default:
+   the suffix of `-o`, else png). `--size WIDTHxHEIGHT` or `--width`/`--height`
+   set the figure size in inches (default 12x6). The same flags are accepted by
+   `esxtop-viz chart` and by `make plot` / `make plot-save` as `FORMAT`,
+   `OUTPUT`, `SIZE` or `WIDTH`/`HEIGHT`, and `REFLINES=0`.
 
 ![Example of visualized data](visualisation_example.png)
 
@@ -214,14 +230,17 @@ implementation (`esxtop_visualizer.describe`). Its CLI is installed as
 | `esxtop-viz stats CAPTURE.csv [RUN_DIR]` | MIN/AVG/MAX table for every VM VMDK counter in the header (the web report) | `scripts/describe_extop_web.sh` |
 | `esxtop-viz stats CAPTURE.csv [RUN_DIR] --scope pdisk` | Physical disk (`naa.*`) driver read/write latency | `scripts/describe_physical_disk.sh` |
 | `esxtop-viz list CAPTURE.csv [--pattern RE] [--categories]` | Header columns, or `vm<TAB>vmdk<TAB>counter` categories | `scripts/find_column_idx.py` |
-| `esxtop-viz chart CAPTURE.csv COLUMN [--scale S]` | Extracts one column and saves `esxtop_col_N.png` | `extract` + `plot-save` |
+| `esxtop-viz chart CAPTURE.csv COLUMN [--scale S] [--format png|svg] [--size WxH]` | Extracts one column and saves `esxtop_col_N.png` (or `.svg`). Min/max/avg reference lines are on by default (`--no-reference-lines` to hide). | `extract` + `plot-save` |
 | `esxtop-viz all CAPTURE.csv [RUN_DIR]` | `stats` for VMs, then for physical disks | web "both" |
 
 `describe`, `stats` and `all` write the per-run directory described above
 (`RUN_DIR`, else `$ESXTOP_RUN_DIR`, else `<capture>_report_<time>`; `--top N`
 or `$ESXTOP_REPORT_TOP` per-instance files per category). `chart` writes
-`col_N.data` and the PNG into `--output-dir DIR` (default: the current
-directory). The three `scripts/describe_*.sh` scripts
+`col_N.data` and the chart (PNG by default, SVG with `--format svg`) into
+`--output-dir DIR` (default: the current directory). `--size WxH` or
+`--width`/`--height` set the figure size in inches (default 12x6). Min, max
+and average are drawn as annotated reference lines unless
+`--no-reference-lines` is given. The three `scripts/describe_*.sh` scripts
 remain as one-line wrappers so existing commands and Makefile targets keep
 working; the original bash is kept for reference, and for the parity tests,
 in `legacy/bash/`.
