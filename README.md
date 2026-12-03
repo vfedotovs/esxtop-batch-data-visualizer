@@ -281,6 +281,27 @@ and at most two jobs per worker are in flight, so the pool adds a fixed memory c
 (one matplotlib import per worker), not one per category. A worker that dies is
 replaced (up to 3 times) and its charts are reported as failures.
 
+### Percentiles, latency flags and CSV/JSON export
+
+`stats` and `all` print MIN/AVG/MAX by default. Three opt-in flags give the
+fuller view (virtual disks and physical disks alike):
+
+```bash
+esxtop-viz stats capture.csv run --scope both --percentiles   # COUNT, MIN, AVG, P50, P95, P99, MAX
+esxtop-viz stats capture.csv run --thresholds                 # + WARN/CRIT flags (> 20 ms / > 50 ms)
+esxtop-viz all   capture.csv run --warn-ms 10 --crit-ms 30 --threshold-stat p99
+esxtop-viz all   capture.csv run --export csv,json            # writes run/summary.csv and run/summary.json
+```
+
+Percentiles interpolate linearly between closest ranks (NumPy's default) over
+the numeric samples only. Flags apply to millisecond counters, compare
+`--threshold-stat` (`avg`, `p50`, `p95` default, `p99`, `max`) against the
+limits and mark a row `WARN !` or `CRIT !!` when it is *above* one. Any of
+`--thresholds`, `--warn-ms`, `--crit-ms` or `--export` implies `--percentiles`.
+`summary.csv` has one line per column (`scope,category,instance,column,count,min,
+avg,max,p50,p95,p99,flag`); `summary.json` holds `{"thresholds": ..., "rows": [...]}`
+with the same fields and `null` where a column has no numeric samples.
+
 ### One read of the capture per run
 
 Reading the CSV is the slow step, so each command reads it as few times as it

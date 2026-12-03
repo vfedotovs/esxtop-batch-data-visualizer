@@ -55,6 +55,7 @@ from .extractor import (
 )
 from .load import CaptureLoad
 from .parser import ColumnMetadata, discover_vmdk_categories, parse_csv_header
+from .stats_export import SummaryCollector, format_table, is_latency_counter
 from .summary import CaptureOverview, capture_overview
 
 
@@ -590,6 +591,19 @@ def _print_counter_table(w: _Writer, table: CounterTable) -> None:
     w.line(footer)
 
 
+def _vm_scope(instance: str) -> str:
+    return "vmdk" if ":scsi" in instance else "vm"
+
+
+def _print_extended(w: "_Writer", extended: SummaryCollector, counter: str, scope_of,
+                    names: Dict[int, str], results: Dict[int, TimeSeriesData],
+                    unknown: str, title: str) -> None:
+    rows = extended.add(counter, scope_of, names, results, unknown)
+    thresholds = extended.thresholds if is_latency_counter(counter) else None
+    for text in format_table(title, rows, thresholds, w.bold):
+        w.line(text)
+
+
 def vm_counter_columns(path: str) -> List[Tuple[str, List[Tuple[int, str]]]]:
     """Every discovered VM VMDK counter with its ``(column, instance)`` pairs.
 
@@ -609,7 +623,8 @@ def vm_counter_columns(path: str) -> List[Tuple[str, List[Tuple[int, str]]]]:
 def vm_stats_report(path: str, out: TextIO, err: Optional[TextIO] = None,
                     run_dir: Optional[str] = None, top: Optional[int] = None,
                     color: bool = True,
-                    load: Optional[CaptureLoad] = None) -> List[CounterTable]:
+                    load: Optional[CaptureLoad] = None,
+                    extended: Optional[SummaryCollector] = None) -> List[CounterTable]:
     """The non-interactive VM VMDK report the web app and docker-stats show.
 
     Writes ``<category>.txt`` and the worst ``top`` instances per counter into
@@ -617,6 +632,10 @@ def vm_stats_report(path: str, out: TextIO, err: Optional[TextIO] = None,
     are read through one shared :class:`~esxtop_visualizer.load.CaptureLoad`
     (``load``, or a new one), so the capture is parsed once, not once per
     counter, within the load's memory budget.
+
+    With ``extended`` (a :class:`~esxtop_visualizer.stats_export.SummaryCollector`)
+    each table also shows count, p50/p95/p99 and WARN/CRIT latency flags, and
+    ``summary.csv`` / ``summary.json`` are written to the run directory.
 
     Raises:
         DescribeError: on invalid input or when the capture has no samples,
@@ -654,11 +673,17 @@ def vm_stats_report(path: str, out: TextIO, err: Optional[TextIO] = None,
         w.line(f"\nExtracting {len(columns)} {counter} columns in a single pass...")
         results = _summarise(load, columns, w)
         table = CounterTable(counter, _rows(results, dict(pairs), "unknown_vmdk"))
-        _print_counter_table(w, table)
+        if extended is None:
+            _print_counter_table(w, table)
+        else:
+            _print_extended(w, extended, counter, _vm_scope, dict(pairs), results,
+                            "unknown_vmdk", counter)
         _write_category(run_dir, counter, [_row_line(r) for r in table.rows],
                         layout.KIND_VMDK, top)
         tables.append(table)
 
+    if extended is not None:
+        extended.write(run_dir)
     _finish_run(w, run_dir, path)
     return tables
 
@@ -763,7 +788,8 @@ def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
                  run_dir: Optional[str] = None, top: Optional[int] = None,
                  color: bool = True,
                  load: Optional[CaptureLoad] = None,
-                 prefixes: Optional[Sequence[str]] = None) -> Dict[str, List[LatencyRow]]:
+                 prefixes: Optional[Sequence[str]] = None,
+                 extended: Optional[SummaryCollector] = None) -> Dict[str, List[LatencyRow]]:
     """Physical-disk driver latency report (``make describe-pdisk``).
 
     Covers devices named ``naa.*``, ``eui.*`` and ``t10.*`` by default (see
@@ -821,10 +847,16 @@ def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
         results = _summarise(load, selected.columns, w)
         rows = _rows(results, selected.names, "unknown_device")
         row_lines = [_row_line(r) for r in rows]
-        _print_pdisk_table(
-            w, f"PHYSICAL DISK {direction.upper()} LATENCY  ({counter})", row_lines)
+        title = f"PHYSICAL DISK {direction.upper()} LATENCY  ({counter})"
+        if extended is None:
+            _print_pdisk_table(w, title, row_lines)
+        else:
+            _print_extended(w, extended, counter, lambda _name: "device",
+                            selected.names, results, "unknown_device", title)
         _write_category(run_dir, counter, row_lines, layout.KIND_DEVICE, top)
         tables[direction] = rows
+        if extended is not None:
+            extended.write(run_dir)
 
     w.line()
     w.line(w.bold("Physical Disk Analysis Complete!"))

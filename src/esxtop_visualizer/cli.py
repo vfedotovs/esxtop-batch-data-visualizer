@@ -15,6 +15,8 @@ Subcommands (plan.md PM-C.1)::
     esxtop-viz all      CAPTURE.csv [RUN_DIR] [--no-charts] [--lines N]
                         [--format png|svg] [--size WxH]
                                                   stats and charts for every category
+    (stats, all) [--percentiles] [--thresholds|--warn-ms N --crit-ms N] [--export csv,json]
+                                                  count/p50/p95/p99, WARN/CRIT flags, summary.csv/json
     esxtop-viz category CAPTURE.csv NAME [-o DIR] [--lines N]
                         [--format png|svg] [--size WxH]
                                                   chart + MIN/AVG/MAX for one category
@@ -59,6 +61,7 @@ import sys
 from typing import List, Optional
 
 from . import describe as lib
+from . import stats_export
 from .extractor import NoSamplesError, extract_and_save
 from .load import debug_enabled
 from .parser import (
@@ -102,7 +105,25 @@ def _cmd_describe(args) -> int:
     return 0
 
 
+def _extended(args) -> Optional[stats_export.SummaryCollector]:
+    """The collector for --percentiles/--thresholds/--export, or None (plain tables)."""
+    formats = tuple(f for f in (args.export or "").split(",") if f)
+    wants_thresholds = (args.thresholds or args.warn_ms is not None
+                        or args.crit_ms is not None)
+    if not (args.percentiles or wants_thresholds or formats):
+        return None
+    thresholds = None
+    if wants_thresholds:
+        thresholds = stats_export.Thresholds(
+            stats_export.DEFAULT_WARN_MS if args.warn_ms is None else args.warn_ms,
+            stats_export.DEFAULT_CRIT_MS if args.crit_ms is None else args.crit_ms,
+            args.threshold_stat)
+    return stats_export.SummaryCollector(thresholds, formats)
+
+
 def _cmd_stats(args) -> int:
+    extended = _extended(args)
+    extra = {} if extended is None else {"extended": extended}
     failed = False
     reports = {"vm": ["describe"], "pdisk": ["describe-pdisk"],
                "both": ["describe", "describe-pdisk"]}[args.scope]
@@ -110,7 +131,8 @@ def _cmd_stats(args) -> int:
     if args.scope in ("vm", "both"):
         try:
             lib.vm_stats_report(args.csv, sys.stdout, sys.stderr, run_dir=_run_dir(args),
-                                top=args.top, color=_color(args), load=_load(args))
+                                top=args.top, color=_color(args), load=_load(args),
+                                **extra)
         except lib.DescribeError as error:
             if args.scope == "vm":
                 raise
@@ -119,7 +141,8 @@ def _cmd_stats(args) -> int:
     if args.scope in ("pdisk", "both"):
         try:
             lib.pdisk_report(args.csv, sys.stdout, sys.stderr, run_dir=_run_dir(args),
-                             top=args.top, color=_color(args), load=_load(args))
+                             top=args.top, color=_color(args), load=_load(args),
+                             **extra)
         except lib.DescribeError as error:
             if args.scope == "pdisk":
                 raise
@@ -239,6 +262,27 @@ def _add_style_args(cmd, *, output_hint="taken from --output, else png") -> None
     cmd.add_argument("--size", help="chart size as WIDTHxHEIGHT inches (e.g. 12x6)")
 
 
+def _add_extended_args(cmd) -> None:
+    group = cmd.add_argument_group("percentiles, thresholds and export (#48)")
+    group.add_argument("--percentiles", action="store_true",
+                       help="tables show count, min, avg, p50, p95, p99 and max")
+    group.add_argument("--thresholds", action="store_true",
+                       help="flag latency rows above --warn-ms / --crit-ms "
+                            f"(defaults {stats_export.DEFAULT_WARN_MS:g} / "
+                            f"{stats_export.DEFAULT_CRIT_MS:g} ms)")
+    group.add_argument("--warn-ms", type=float, default=None, metavar="MS",
+                       help="WARN above this latency (implies --thresholds)")
+    group.add_argument("--crit-ms", type=float, default=None, metavar="MS",
+                       help="CRIT above this latency (implies --thresholds)")
+    group.add_argument("--threshold-stat", choices=stats_export.THRESHOLD_STATS,
+                       default=stats_export.DEFAULT_THRESHOLD_STAT,
+                       help="statistic compared with the thresholds "
+                            f"(default {stats_export.DEFAULT_THRESHOLD_STAT})")
+    group.add_argument("--export", default=None, metavar="FORMAT[,FORMAT]",
+                       help="also write summary.csv and/or summary.json (csv, json) "
+                            "into the run directory")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="esxtop-viz",
@@ -288,6 +332,7 @@ def build_parser() -> argparse.ArgumentParser:
               writes="run_dir")
     cmd.add_argument("--scope", choices=("vm", "pdisk", "both"), default="vm",
                      help="vm: VM VMDK counters (default); pdisk: naa.*/eui.*/t10.* devices; both")
+    _add_extended_args(cmd)
 
     cmd = add("all", _cmd_all,
               "Full run: stats and a chart for every VM VMDK category, then physical disks.",
@@ -299,6 +344,7 @@ def build_parser() -> argparse.ArgumentParser:
     cmd.add_argument("--no-charts", action="store_true",
                      help="text stats only, no charts")
     _add_workers_arg(cmd)
+    _add_extended_args(cmd)
 
     cmd = add("devices", _cmd_devices,
               "Stats and charts for every latency, IOPS and throughput counter of physical disks.",
