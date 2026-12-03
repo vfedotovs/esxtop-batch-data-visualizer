@@ -1,5 +1,5 @@
 #!/bin/bash
-
+set -euo pipefail
 
 # Resolve script directory for reliable Python script paths
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -23,50 +23,51 @@ print(int((moment - datetime(1970, 1, 1)).total_seconds()))
 ' "$1"
 }
 
+die() {
+  printf 'Error: %s\n' "$*" >&2
+  exit 1
+}
+
 # Get the first argument passed to the script
-input_file="$1"
+input_file="${1:-}"
 
 # Check if file exists
 if [[ ! -f "$input_file" ]]; then
-  echo "Error: esxtop batch capture csv file '$input_file' is required!"
-  exit 1
+  die "esxtop batch capture csv file '$input_file' is required!"
 fi
 
 # Check if file is empty
 if [[ ! -s "$input_file" ]]; then
-  echo "Error: The file '$input_file' is empty!"
-  exit 1
+  die "The file '$input_file' is empty!"
 fi
 
 # Check if file is readable
 if [[ ! -r "$input_file" ]]; then
-  echo "Error: The file '$input_file' is not readable!"
-  exit 1
+  die "The file '$input_file' is not readable!"
 fi
 
 echo "Extracting values for summary report...please wait"
 
 echo "Extracting hostname..."
-# echo "-- esxtop batch capture was run on ESXi hostname: --" 
-hostname=$(cat "$input_file" | tr ',' '\n' | tr -d " "  | awk -F "\\" '{print $3}' | uniq | tr '\n' ' ')
+# echo "-- esxtop batch capture was run on ESXi hostname: --"
+hostname=$(tr ',' '\n' < "$input_file" | tr -d " "  | awk -F "\\" '{print $3}' | uniq | tr '\n' ' ')
 
 
 echo "Extracting datapoint count..."
 # echo "-- Extract batchmode collected datapoint iteration count --"
-iteration_count=$(cat "$input_file" | tr ',' '\n' | grep -E "$TS_GREP_RE" | wc -l)
-
-if [ "${iteration_count:-0}" -eq 0 ]; then
-  echo "Error: no data points found in '$input_file': no cell is a recognised timestamp (MM/DD/YYYY HH:MM:SS[.fff] or ISO 8601)." >&2
-  exit 1
+timestamps=$(tr ',' '\n' < "$input_file" | grep -E "$TS_GREP_RE" || true)
+if [[ -z "$timestamps" ]]; then
+  die "no data points found in '$input_file': no cell is a recognised timestamp (MM/DD/YYYY HH:MM:SS[.fff] or ISO 8601)."
 fi
+iteration_count=$(printf '%s\n' "$timestamps" | wc -l)
 
 echo "Extracting first timestamp..."
 # echo "-- Extract batchmode range interval first 3 data points --"
-first_ts=$(cat "$input_file" | tr ',' '\n' | grep -E "$TS_GREP_RE" | head -n 1)
+first_ts=$(printf '%s\n' "$timestamps" | head -n 1)
 
 echo "Extracting last timestamp..."
 # echo "-- Extract batchmode range interval last  3 data points --"
-last_ts=$(cat "$input_file" | tr ',' '\n' | grep -E "$TS_GREP_RE" | tail -n 1)
+last_ts=$(printf '%s\n' "$timestamps" | tail -n 1)
 
 echo "Calculating time interval between first and last timestamps..."
 clean_first_ts=$(echo "$first_ts" | tr -d '"')
@@ -93,28 +94,27 @@ printf "🕒 Time interval between timestamps: %s seconds\n"   "$interval_sec"
 echo "=========================================="
 
 
-echo -e "\n\n-- VM list that where on host during esxtop run"
-# Extract and process the header line from the file
+# Fail only when the header has no Virtual Disk columns at all. A capture
+# may have per-VMDK scsi columns without VM-level rollups (or the reverse);
+# an empty one of those two lists is not an error.
+tmp_vdisk_raw=$(mktemp)
 head -n 1 "$input_file" | \
   tr ',' '\n' | \
   nl | \
   tr -d " " | \
   awk -F "\\" '{print $4}' | \
-  grep VirtualDisk | \
-  grep -v scsi | \
-  uniq | \
-  nl 
+  { grep VirtualDisk || true; } > "$tmp_vdisk_raw"
+if [[ ! -s "$tmp_vdisk_raw" ]]; then
+  rm -f "$tmp_vdisk_raw"
+  die "no virtual machines found in '$input_file'"
+fi
+
+echo -e "\n\n-- VM list that where on host during esxtop run"
+{ grep -v scsi "$tmp_vdisk_raw" || true; } | uniq | nl
 
 echo -e "\n\n-- scsiX:X (ONLY vmdk) list for each vm --"
-head -n 1 "$input_file" | \
-  tr ',' '\n'| \
-  nl | \
-  tr -d " " | \
-  awk -F "\\" '{print $4}' | \
-  grep  VirtualDisk | \
-  grep scsi  | \
-  uniq  | \
-  nl
+{ grep scsi "$tmp_vdisk_raw" || true; } | uniq | nl
+rm -f "$tmp_vdisk_raw"
 
 
 # echo "-- Extract naa/nvme/ etc/ devices on host"
@@ -147,15 +147,16 @@ case "$answer" in
 esac
 
 echo "Creating file vdisk_avg_ms_write__all_col_ids with indexes and SCSI names..."
-if [ -f "vdisk_avg_ms_write__all_col_ids" ]; then
-    rm vdisk_avg_ms_write__all_col_ids
+rm -f "vdisk_avg_ms_write__all_col_ids"
+
+
+python3 "$SCRIPT_DIR/find_column_idx.py" "$input_file" | grep -E "\Average MilliSec/Write" > vdisk_avg_ms_write__all_col_ids || true
+
+if [[ ! -s "vdisk_avg_ms_write__all_col_ids" ]]; then
+  die "no matching columns for 'Average MilliSec/Write' in '$input_file'"
 fi
 
-
-python3 "$SCRIPT_DIR/find_column_idx.py" "$input_file"| grep -E "\Average MilliSec/Write" > vdisk_avg_ms_write__all_col_ids
-
-
-vdisk_avg_wr_ms_index_count=$(cat vdisk_avg_ms_write__all_col_ids | wc -l)
+vdisk_avg_wr_ms_index_count=$(wc -l < "vdisk_avg_ms_write__all_col_ids")
 echo "Counting SCSI Write indexes..."
 echo "Found SCSI Write index count: $vdisk_avg_wr_ms_index_count"
 
@@ -183,7 +184,6 @@ for num in "${vdisk_wr_col_numbers[@]}"; do
   printf "Column %-8s  %s\n" "$num" "${vmdk_by_col[$num]}"
 done
 total_data_point_files=${#vdisk_wr_col_numbers[@]}
-counter=0
 generated_files=()
 
 #   Extract all columns in a single pass (efficient for large files)
@@ -222,12 +222,12 @@ done
 
 echo -e "\n\033[1mSCSI Write Latency Summary (Average MilliSec/Write)\033[0m"
 echo "=========================================="
-sort -k1,1n "$tmp_summary" | while IFS=$'\t' read -r avg_num avg_disp max_disp file vmdk; do
+while IFS=$'\t' read -r _avg_num avg_disp max_disp file vmdk; do
   printf "VMDK: %s  File: %s  Average: %s  Max: %s\n" "$vmdk" "$file" "$avg_disp" "$max_disp"
   if [ "$avg_disp" = "NaN" ]; then
     printf "Warning: no numeric samples in %s\n" "$file"
   fi
-done
+done < <(sort -k1,1n "$tmp_summary")
 rm -f "$tmp_summary"
 
 # ============================================================
@@ -238,13 +238,15 @@ echo "Creating SCSI Read Latency Table..."
 echo "=========================================="
 
 echo "Creating file vdisk_avg_ms_read__all_col_ids with indexes and SCSI names..."
-if [ -f "vdisk_avg_ms_read__all_col_ids" ]; then
-    rm vdisk_avg_ms_read__all_col_ids
+rm -f "vdisk_avg_ms_read__all_col_ids"
+
+python3 "$SCRIPT_DIR/find_column_idx.py" "$input_file" | grep -E "\Average MilliSec/Read" > vdisk_avg_ms_read__all_col_ids || true
+
+if [[ ! -s "vdisk_avg_ms_read__all_col_ids" ]]; then
+  die "no matching columns for 'Average MilliSec/Read' in '$input_file'"
 fi
 
-python3 "$SCRIPT_DIR/find_column_idx.py" "$input_file"| grep -E "\Average MilliSec/Read" > vdisk_avg_ms_read__all_col_ids
-
-vdisk_avg_rd_ms_index_count=$(cat vdisk_avg_ms_read__all_col_ids | wc -l)
+vdisk_avg_rd_ms_index_count=$(wc -l < "vdisk_avg_ms_read__all_col_ids")
 echo "Counting SCSI Read indexes..."
 echo "Found SCSI Read index count: $vdisk_avg_rd_ms_index_count"
 
@@ -308,10 +310,10 @@ done
 
 echo -e "\n\033[1mSCSI Read Latency Summary (Average MilliSec/Read)\033[0m"
 echo "=========================================="
-sort -k1,1n "$tmp_summary_read" | while IFS=$'\t' read -r avg_num avg_disp max_disp file vmdk; do
+while IFS=$'\t' read -r _avg_num avg_disp max_disp file vmdk; do
   printf "VMDK: %s  File: %s  Average: %s  Max: %s\n" "$vmdk" "$file" "$avg_disp" "$max_disp"
   if [ "$avg_disp" = "NaN" ]; then
     printf "Warning: no numeric samples in %s\n" "$file"
   fi
-done
+done < <(sort -k1,1n "$tmp_summary_read")
 rm -f "$tmp_summary_read"
