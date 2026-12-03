@@ -18,6 +18,9 @@ Subcommands (plan.md PM-C.1)::
     esxtop-viz category CAPTURE.csv NAME [-o DIR] [--lines N]
                         [--format png|svg] [--size WxH]
                                                   chart + MIN/AVG/MAX for one category
+    esxtop-viz devices  CAPTURE.csv [RUN_DIR] [--top N] [--lines N]
+                        [--format png|svg] [--size WxH]
+                                                  stats + charts per naa.* device and counter
 
 ``describe``, ``stats`` and ``all`` write their results into one per-run
 directory (layout: :mod:`esxtop_visualizer.report`): ``RUN_DIR``, else
@@ -33,6 +36,9 @@ Min, max and average are drawn as annotated reference lines unless
 ``<category>.txt`` into ``--output-dir``, sized by ``--size``/``--width``/``--height``,
 and prints the same MIN/AVG/MAX table ``stats`` prints for that category; an
 unknown NAME exits 2 with the closest names and writes nothing.
+``devices`` writes ``devices/<category>.{txt,png}`` and, for the ``--top`` busiest
+devices, ``devices/<device>/<category>.{txt,png}`` for every latency, IOPS and
+throughput counter of the ``naa.*`` devices (eui./t10./NVMe are skipped, see #47).
 Run as ``esxtop-viz`` once the package is installed, or
 ``python -m esxtop_visualizer`` from a checkout.
 
@@ -113,6 +119,16 @@ def _cmd_stats(args) -> int:
             _report_error(error)
             failed = True
     return 1 if failed else 0
+
+
+def _cmd_devices(args) -> int:
+    from .devices import device_report
+
+    device_report(args.csv, sys.stdout, sys.stderr, run_dir=_run_dir(args),
+                  top=args.top, lines=args.lines, color=_color(args), fmt=args.fmt,
+                  size=args.size, width=args.width, height=args.height,
+                  load=_load(args))
+    return 0
 
 
 def _cmd_all(args) -> int:
@@ -255,6 +271,14 @@ def build_parser() -> argparse.ArgumentParser:
                      help="chart worker processes (default: $ESXTOP_CHART_WORKERS, "
                           "else min(4, CPUs); at most 16; 1 = draw in-process)")
 
+    cmd = add("devices", _cmd_devices,
+              "Stats and charts for every latency, IOPS and throughput counter of naa.* devices.",
+              writes="run_dir")
+    _add_style_args(cmd, output_hint="png")
+    cmd.add_argument("--lines", type=top_count, default=None, metavar="N",
+                     help="devices drawn on each cross-device chart, highest average "
+                          "first (default 10; 0 = all)")
+
     cmd = add("list", _cmd_list, "List header columns, or VM VMDK categories.")
     cmd.add_argument("--pattern", help="only columns whose header matches this regex")
     cmd.add_argument("--limit", type=int, help="print at most N columns")
@@ -297,7 +321,7 @@ def _report_error(error: Exception) -> None:
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        if args.command not in ("describe", "stats", "all", "category"):
+        if args.command not in ("describe", "stats", "all", "category", "devices"):
             lib.check_input_file(args.csv)
         try:
             return args.func(args)
