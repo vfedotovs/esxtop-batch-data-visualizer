@@ -400,6 +400,7 @@ This allows you to import the package from anywhere while making live edits.
 - [x] Docker containerization with web interface
 - [x] Physical Disk SCSI Device analysis (naa.*)
 - [x] VMDK Read/Write latency summary tables
+- [x] VMDK Read/Write IOPS (Commands/sec, Reads/sec, Writes/sec) stats and charts
 
 **Planned:**
 - [ ] Latency threshold alerting - Highlight VMDKs/devices exceeding thresholds (e.g., >20ms warning, >50ms critical) with color-coded output
@@ -407,7 +408,7 @@ This allows you to import the package from anywhere while making live edits.
 - [ ] CSV/JSON export of summary tables - Export latency summaries for Excel analysis or monitoring tool integration
 - [ ] Multi-file comparison - Compare metrics between two esxtop captures (before/after analysis)
 - [ ] Interactive HTML report - Generate standalone HTML with embedded Plotly charts for easy sharing
-- [ ] IOPS/throughput analysis - Add Commands/sec and KB/sec metrics alongside latency
+- [ ] Throughput analysis - Add KB/sec / KBps metrics alongside latency and IOPS
 - [ ] REST API endpoints - Expand web interface with API for automation/CI integration
 - [ ] Support multiple column extraction and chart overlay
 - [ ] Expand test coverage with fixtures

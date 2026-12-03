@@ -21,6 +21,9 @@ Subcommands (plan.md PM-C.1)::
     esxtop-viz devices  CAPTURE.csv [RUN_DIR] [--top N] [--lines N]
                         [--format png|svg] [--size WxH]
                                                   stats + charts per naa.* device and counter
+    esxtop-viz iops      CAPTURE.csv [RUN_DIR] [--lines N]
+                        [--format png|svg] [--size WxH]
+                                                  VMDK read/write commands/s (IOPS)
 
 ``describe``, ``stats`` and ``all`` write their results into one per-run
 directory (layout: :mod:`esxtop_visualizer.report`): ``RUN_DIR``, else
@@ -39,6 +42,9 @@ unknown NAME exits 2 with the closest names and writes nothing.
 ``devices`` writes ``devices/<category>.{txt,png}`` and, for the ``--top`` busiest
 devices, ``devices/<device>/<category>.{txt,png}`` for every latency, IOPS and
 throughput counter of the ``naa.*`` devices (eui./t10./NVMe are skipped, see #47).
+``iops`` writes IOPS (``Commands/sec``, ``Reads/sec``, ``Writes/sec``) stats
+and charts into the per-run directory, per VMDK per VM, and always reports
+missing IOPS counters rather than skipping them silently.
 Run as ``esxtop-viz`` once the package is installed, or
 ``python -m esxtop_visualizer`` from a checkout.
 
@@ -199,6 +205,16 @@ def _cmd_category(args) -> int:
     return 0
 
 
+def _cmd_iops(args) -> int:
+    from .iops import iops_report
+
+    iops_report(args.csv, sys.stdout, sys.stderr, run_dir=_run_dir(args),
+                top=args.top, lines=args.lines, color=_color(args),
+                fmt=args.fmt, size=args.size, width=args.width, height=args.height,
+                load=_load(args))
+    return 0
+
+
 def _add_style_args(cmd, *, output_hint="taken from --output, else png") -> None:
     """Chart-size and image-format options shared by ``chart`` and ``category``."""
     cmd.add_argument("--format", dest="fmt", choices=("png", "svg"),
@@ -309,6 +325,14 @@ def build_parser() -> argparse.ArgumentParser:
     cmd.add_argument("--lines", type=top_count, default=None, metavar="N",
                      help="instances drawn on the chart, highest average first "
                           "(default 10; 0 = all; the table always lists every instance)")
+
+    cmd = add("iops", _cmd_iops,
+              "Stats and charts for VMDK read/write commands/s (IOPS).",
+              writes="run_dir")
+    _add_style_args(cmd, output_hint="png")
+    cmd.add_argument("--lines", type=top_count, default=None, metavar="N",
+                     help="instances drawn on the category chart, highest average first "
+                          "(default 10; 0 = all)")
     return parser
 
 
@@ -321,7 +345,7 @@ def _report_error(error: Exception) -> None:
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        if args.command not in ("describe", "stats", "all", "category", "devices"):
+        if args.command not in ("describe", "stats", "all", "category", "devices", "iops"):
             lib.check_input_file(args.csv)
         try:
             return args.func(args)
