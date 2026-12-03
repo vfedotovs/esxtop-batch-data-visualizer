@@ -88,12 +88,18 @@ def test_report_covers_every_vmdk_for_every_counter(multi_vm_csv, run_describe):
 
 
 def test_report_without_virtual_disk_columns_says_so(no_vmdk_csv, run_describe):
-    """No VMDK categories -> an explicit message, not an empty table."""
+    """No VMDK categories -> an explicit error, not an empty table."""
     proc = run_describe(no_vmdk_csv)
     output = all_output(proc)
 
-    assert proc.returncode == 0, output
-    assert "no vm vmdk categories found" in output.lower(), output
+    assert proc.returncode != 0, output
+    assert proc.stderr.strip(), "expected a clear error on stderr, got: %r" % proc.stderr
+    combined = output.lower()
+    assert (
+        "no vm vmdk categories found" in combined
+        or "no virtual machines found" in combined
+        or "no virtual disks found" in combined
+    ), output
 
     # The physical-disk column carrying "Average MilliSec/Write" must not be
     # mistaken for a VMDK, and no empty latency table may be printed.

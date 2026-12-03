@@ -1,5 +1,5 @@
 #!/bin/bash
-
+set -euo pipefail
 
 # Resolve script directory for reliable Python script paths
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -21,6 +21,11 @@ if moment is None:
     sys.exit(1)
 print(int((moment - datetime(1970, 1, 1)).total_seconds()))
 ' "$1"
+}
+
+die() {
+  printf 'Error: %s\n' "$*" >&2
+  exit 1
 }
 
 # Render one discovered counter as a fixed-width table, worst first.
@@ -51,7 +56,7 @@ print_counter_table() {
   local rows=0
   local idle=0
   local nodata=0
-  while IFS=$'\t' read -r sort_key min avg max col name samples; do
+  while IFS=$'\t' read -r _sort_key min avg max col name samples; do
     [ -z "$name" ] && continue
     rows=$((rows + 1))
 
@@ -79,45 +84,41 @@ print_counter_table() {
 }
 
 # Get the first argument passed to the script
-input_file="$1"
+input_file="${1:-}"
 
 # Check if file exists
 if [[ ! -f "$input_file" ]]; then
-  echo "Error: esxtop batch capture csv file '$input_file' is required!"
-  exit 1
+  die "esxtop batch capture csv file '$input_file' is required!"
 fi
 
 # Check if file is empty
 if [[ ! -s "$input_file" ]]; then
-  echo "Error: The file '$input_file' is empty!"
-  exit 1
+  die "The file '$input_file' is empty!"
 fi
 
 # Check if file is readable
 if [[ ! -r "$input_file" ]]; then
-  echo "Error: The file '$input_file' is not readable!"
-  exit 1
+  die "The file '$input_file' is not readable!"
 fi
 
 echo "Reading capture summary..."
 
-# echo "-- esxtop batch capture was run on ESXi hostname: --" 
-hostname=$(cat "$input_file" | tr ',' '\n' | tr -d " "  | awk -F "\\" '{print $3}' | uniq | tr '\n' ' ')
+# echo "-- esxtop batch capture was run on ESXi hostname: --"
+hostname=$(tr ',' '\n' < "$input_file" | tr -d " "  | awk -F "\\" '{print $3}' | uniq | tr '\n' ' ')
 
 
 # echo "-- Extract batchmode collected datapoint iteration count --"
-iteration_count=$(cat "$input_file" | tr ',' '\n' | grep -E "$TS_GREP_RE" | wc -l | tr -d ' ')
-
-if [ "${iteration_count:-0}" -eq 0 ]; then
-  echo "Error: no data points found in '$input_file': no cell is a recognised timestamp (MM/DD/YYYY HH:MM:SS[.fff] or ISO 8601)." >&2
-  exit 1
+timestamps=$(tr ',' '\n' < "$input_file" | grep -E "$TS_GREP_RE" || true)
+if [[ -z "$timestamps" ]]; then
+  die "no data points found in '$input_file': no cell is a recognised timestamp (MM/DD/YYYY HH:MM:SS[.fff] or ISO 8601)."
 fi
+iteration_count=$(printf '%s\n' "$timestamps" | wc -l | tr -d ' ')
 
 # echo "-- Extract batchmode range interval first 3 data points --"
-first_ts=$(cat "$input_file" | tr ',' '\n' | grep -E "$TS_GREP_RE" | head -n 1)
+first_ts=$(printf '%s\n' "$timestamps" | head -n 1)
 
 # echo "-- Extract batchmode range interval last  3 data points --"
-last_ts=$(cat "$input_file" | tr ',' '\n' | grep -E "$TS_GREP_RE" | tail -n 1)
+last_ts=$(printf '%s\n' "$timestamps" | tail -n 1)
 
 clean_first_ts=$(echo "$first_ts" | tr -d '"')
 clean_last_ts=$(echo "$last_ts" | tr -d '"')
@@ -158,28 +159,27 @@ printf "  %-18s : %s\n" "Duration"        "$interval_display"
 echo "==================================================================="
 
 
-echo -e "\n\nVIRTUAL MACHINES ON HOST DURING CAPTURE\n-------------------------------------------------------------------"
-# Extract and process the header line from the file
+# Fail only when the header has no Virtual Disk columns at all. A capture
+# may have per-VMDK scsi columns without VM-level rollups (or the reverse);
+# an empty one of those two lists is not an error.
+tmp_vdisk_raw=$(mktemp)
 head -n 1 "$input_file" | \
   tr ',' '\n' | \
   nl | \
   tr -d " " | \
   awk -F "\\" '{print $4}' | \
-  grep VirtualDisk | \
-  grep -v scsi | \
-  uniq | \
-  nl 
+  { grep VirtualDisk || true; } > "$tmp_vdisk_raw"
+if [[ ! -s "$tmp_vdisk_raw" ]]; then
+  rm -f "$tmp_vdisk_raw"
+  die "no virtual machines found in '$input_file'"
+fi
+
+echo -e "\n\nVIRTUAL MACHINES ON HOST DURING CAPTURE\n-------------------------------------------------------------------"
+{ grep -v scsi "$tmp_vdisk_raw" || true; } | uniq | nl
 
 echo -e "\n\nVIRTUAL DISKS PER VM  (vm:scsiC:T)\n-------------------------------------------------------------------"
-head -n 1 "$input_file" | \
-  tr ',' '\n'| \
-  nl | \
-  tr -d " " | \
-  awk -F "\\" '{print $4}' | \
-  grep  VirtualDisk | \
-  grep scsi  | \
-  uniq  | \
-  nl
+{ grep scsi "$tmp_vdisk_raw" || true; } | uniq | nl
+rm -f "$tmp_vdisk_raw"
 
 
 # echo "-- Extract naa/nvme/ etc/ devices on host"
@@ -206,8 +206,8 @@ python3 "$SCRIPT_DIR/find_column_idx.py" "$input_file" --vmdk-categories > "$cat
 
 if [ ! -s "$categories_file" ]; then
   rm -f "$categories_file"
-  printf "\n\nNo VM VMDK categories found in '%s'.\n" "$input_file"
-  exit 0
+  printf 'Error: no VM VMDK categories found in '\''%s'\''.\n' "$input_file" >&2
+  exit 1
 fi
 
 category_count=$(cut -f1 "$categories_file" | sort -u | wc -l | tr -d ' ')
@@ -223,6 +223,11 @@ while IFS= read -r counter; do
     col_numbers+=("$col_idx")
     vmdk_by_col["$col_idx"]="${vmdk_name:-unknown_vmdk}"
   done < <(awk -F'\t' -v counter="$counter" '$1 == counter { print $2 "\t" $3 }' "$categories_file")
+
+  if [ "${#col_numbers[@]}" -eq 0 ]; then
+    rm -f "$categories_file"
+    die "no matching columns for '$counter' in '$input_file'"
+  fi
 
   # Extract all columns of this counter in a single pass (efficient for large
   # files) and summarise them from the same pass. The statistics come from
