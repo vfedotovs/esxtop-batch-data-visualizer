@@ -52,8 +52,11 @@ def test_run_analysis_in_process(tmp_path, no_shell, analysis_type):
         assert "ESXTOP BATCH MODE SUMMARY" in result["output"]
     if analysis_type != "describe":
         assert "PHYSICAL DISK ANALYSIS" in result["output"]
-        assert "pdisk_avg_driver_ms_read__all_col_ids" in result["files"]
-    assert any(f.startswith("col_") and f.endswith(".data") for f in result["files"])
+        assert "report/Average_Driver_MilliSec_Read.txt" in result["files"]
+    else:
+        assert "report/Average_MilliSec_Write.txt" in result["files"]
+    assert "report/index.txt" in result["files"]
+    assert not list(tmp_path.rglob("col_*"))
 
 
 def test_run_analysis_reports_each_failure(tmp_path, no_shell):
@@ -83,13 +86,14 @@ def test_concurrent_analyses_stay_in_their_own_directories(tmp_path, no_shell):
     for thread in threads:
         thread.join()
 
-    a_files = {p.name for p in (tmp_path / "a").glob("col_*.data")}
-    b_files = {p.name for p in (tmp_path / "b").glob("col_*.data")}
     assert results["a"]["success"] and results["b"]["success"]
-    # 1 VM: 21 VMDK + 2 rollup columns + 16 pdisk; 2 VMs: 46 + 16.
-    assert len(a_files) == 23 + 16 and len(b_files) == 46 + 16
-    assert sorted(results["a"]["files"]) == sorted(
-        f for f in os.listdir(tmp_path / "a") if f.endswith((".data", "_col_ids", ".png")))
+    a_vms = {p.name for p in (tmp_path / "a" / "report").iterdir() if p.is_dir()}
+    b_vms = {p.name for p in (tmp_path / "b" / "report").iterdir() if p.is_dir()}
+    assert a_vms == {"VM0", "devices"} and b_vms == {"VM0", "VM1", "devices"}
+    for name in ("a", "b"):
+        assert results[name]["files"] == sorted(
+            str(p.relative_to(tmp_path / name))
+            for p in (tmp_path / name / "report").rglob("*.txt"))
 
 
 def test_upload_route_end_to_end(tmp_path, no_shell, monkeypatch):
@@ -105,6 +109,8 @@ def test_upload_route_end_to_end(tmp_path, no_shell, monkeypatch):
     assert response.status_code == 200
     assert body["success"] is True, body["errors"]
     assert "Average MilliSec/Write" in body["output"]
-    download = client.get(f"/download/{body['output_dir']}/col_10.data")
+    assert "report/VM0/scsi0_0/Average_MilliSec_Write.txt" in body["files"]
+    download = client.get(
+        f"/download/{body['output_dir']}/report/VM0/scsi0_0/Average_MilliSec_Write.txt")
     assert download.status_code == 200
-    assert download.data.startswith(b"11/01/2026 10:00:00: 10.0")
+    assert download.data.startswith(b"Category: Average MilliSec/Write\nInstance: VM0:scsi0:0\n")

@@ -27,6 +27,16 @@ if [[ ! -r "$input_file" ]]; then
   die "The file '$input_file' is not readable!"
 fi
 
+# Per-run output directory (layout: src/esxtop_visualizer/report.py). Second
+# argument, else $ESXTOP_RUN_DIR, else a fresh <capture>_report_<time> directory
+# in the current directory (created on the first write). Nothing else is written
+# outside it.
+run_dir="${2:-${ESXTOP_RUN_DIR:-}}"
+if [[ -z "$run_dir" ]]; then
+  run_dir="$(basename "${input_file%.*}")_report_$(date +%Y%m%d-%H%M%S)"
+fi
+report_top="${ESXTOP_REPORT_TOP:-20}"
+
 echo "Extracting values for summary report...please wait"
 
 echo "Reading capture overview (hostname, datapoint count, timestamps, interval)..."
@@ -113,17 +123,18 @@ case "$answer" in
     ;;
 esac
 
-echo "Creating file vdisk_avg_ms_write__all_col_ids with indexes and SCSI names..."
-rm -f "vdisk_avg_ms_write__all_col_ids"
+echo "Finding Average MilliSec/Write column indexes and SCSI names..."
+vdisk_write_ids=$(mktemp)
 
 
-python3 "$SCRIPT_DIR/find_column_idx.py" "$input_file" | grep -E "\Average MilliSec/Write" > vdisk_avg_ms_write__all_col_ids || true
+python3 "$SCRIPT_DIR/find_column_idx.py" "$input_file" | grep -E "\Average MilliSec/Write" > "$vdisk_write_ids" || true
 
-if [[ ! -s "vdisk_avg_ms_write__all_col_ids" ]]; then
+if [[ ! -s "$vdisk_write_ids" ]]; then
+  rm -f "$vdisk_write_ids"
   die "no matching columns for 'Average MilliSec/Write' in '$input_file'"
 fi
 
-vdisk_avg_wr_ms_index_count=$(wc -l < "vdisk_avg_ms_write__all_col_ids")
+vdisk_avg_wr_ms_index_count=$(wc -l < "$vdisk_write_ids")
 echo "Counting SCSI Write indexes..."
 echo "Found SCSI Write index count: $vdisk_avg_wr_ms_index_count"
 
@@ -144,57 +155,47 @@ while IFS= read -r line; do
       vmdk_by_col["$col_idx"]="unknown_vmdk"
     fi
   fi
-done < vdisk_avg_ms_write__all_col_ids
+done < "$vdisk_write_ids"
 
 echo -e "\n\n-- VMDK list aligned to column indices --"
 for num in "${vdisk_wr_col_numbers[@]}"; do
   printf "Column %-8s  %s\n" "$num" "${vmdk_by_col[$num]}"
 done
 total_data_point_files=${#vdisk_wr_col_numbers[@]}
-generated_files=()
 
-#   Extract all columns in a single pass (efficient for large files)
+#   Extract all columns in a single pass (efficient for large files) and
+#   summarise them from the same pass. --no-save: a report-only run writes no
+#   per-column col_*.data / col_*.meta files.
 echo "Started extracting data points based on index list..."
 echo "Extracting $total_data_point_files columns in a single pass (efficient)..."
-python3 "$SCRIPT_DIR/extract_columns_batch.py" "$input_file" "${vdisk_wr_col_numbers[@]}"
-
-# Build generated_files array
-for num in "${vdisk_wr_col_numbers[@]}"; do
-  generated_files+=("col_${num}.data")
-done
+tmp_stats=$(mktemp)
+python3 "$SCRIPT_DIR/extract_columns_batch.py" --quiet --no-save --stats "$tmp_stats" \
+  "$input_file" "${vdisk_wr_col_numbers[@]}"
 echo "Extraction complete!"
 
 
 echo "Creating vdisk average and max write latency ms table for each vmdk (sorted by average)..."
 tmp_summary=$(mktemp)
-for file in "${generated_files[@]}"; do
-  col_num=$(printf '%s\n' "$file" | sed -n 's/.*col_\([0-9][0-9]*\)\.data/\1/p')
+while IFS=$'\t' read -r col_num sort_key min avg max samples; do
+  [ -z "$col_num" ] && continue
   vmdk_name="${vmdk_by_col[$col_num]:-unknown_vmdk}"
-  awk '
-    $3 ~ /^-?[0-9]+(\.[0-9]+)?$/ {
-      sum += $3
-      if (!seen || $3 > max) { max = $3; seen = 1 }
-      n++
-    }
-    END {
-      if (n > 0) {
-        avg = sum/n
-        printf "%.10f\t%.4f\t%.4f\t%s\t%s\n", avg, avg, max, FILENAME, vmdk
-      } else {
-        printf "9999999999\tNaN\tNaN\t%s\t%s\n", FILENAME, vmdk
-      }
-    }
-  ' vmdk="$vmdk_name" "$file" >> "$tmp_summary"
-done
+  printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
+    "$sort_key" "$min" "$avg" "$max" "$col_num" "$vmdk_name" "$samples" \
+    >> "$tmp_summary"
+done < "$tmp_stats"
+rm -f "$tmp_stats" "$vdisk_write_ids"
 
 echo -e "\n\033[1mSCSI Write Latency Summary (Average MilliSec/Write)\033[0m"
 echo "=========================================="
-while IFS=$'\t' read -r _avg_num avg_disp max_disp file vmdk; do
-  printf "VMDK: %s  File: %s  Average: %s  Max: %s\n" "$vmdk" "$file" "$avg_disp" "$max_disp"
-  if [ "$avg_disp" = "NaN" ]; then
-    printf "Warning: no numeric samples in %s\n" "$file"
+# Ascending by average, columns with no numeric samples last.
+while IFS=$'\t' read -r _sort_key _min avg_disp max_disp col vmdk _samples; do
+  printf "VMDK: %s  Column: %s  Average: %s  Max: %s\n" "$vmdk" "$col" "$avg_disp" "$max_disp"
+  if [ "$avg_disp" = "n/a" ]; then
+    printf "Warning: no numeric samples in column %s\n" "$col"
   fi
-done < <(sort -k1,1n "$tmp_summary")
+done < <(sort -k1,1n "$tmp_summary" | awk -F'\t' '$2 == "n/a" { late = late $0 "\n"; next } { print } END { printf "%s", late }')
+python3 "$SCRIPT_DIR/write_category_report.py" --run-dir "$run_dir" \
+  --category "Average MilliSec/Write" --top "$report_top" "$tmp_summary" > /dev/null
 rm -f "$tmp_summary"
 
 # ============================================================
@@ -204,16 +205,17 @@ echo -e "\n\n=========================================="
 echo "Creating SCSI Read Latency Table..."
 echo "=========================================="
 
-echo "Creating file vdisk_avg_ms_read__all_col_ids with indexes and SCSI names..."
-rm -f "vdisk_avg_ms_read__all_col_ids"
+echo "Finding Average MilliSec/Read column indexes and SCSI names..."
+vdisk_read_ids=$(mktemp)
 
-python3 "$SCRIPT_DIR/find_column_idx.py" "$input_file" | grep -E "\Average MilliSec/Read" > vdisk_avg_ms_read__all_col_ids || true
+python3 "$SCRIPT_DIR/find_column_idx.py" "$input_file" | grep -E "\Average MilliSec/Read" > "$vdisk_read_ids" || true
 
-if [[ ! -s "vdisk_avg_ms_read__all_col_ids" ]]; then
+if [[ ! -s "$vdisk_read_ids" ]]; then
+  rm -f "$vdisk_read_ids"
   die "no matching columns for 'Average MilliSec/Read' in '$input_file'"
 fi
 
-vdisk_avg_rd_ms_index_count=$(wc -l < "vdisk_avg_ms_read__all_col_ids")
+vdisk_avg_rd_ms_index_count=$(wc -l < "$vdisk_read_ids")
 echo "Counting SCSI Read indexes..."
 echo "Found SCSI Read index count: $vdisk_avg_rd_ms_index_count"
 
@@ -233,54 +235,46 @@ while IFS= read -r line; do
       vmdk_by_col_read["$col_idx"]="unknown_vmdk"
     fi
   fi
-done < vdisk_avg_ms_read__all_col_ids
+done < "$vdisk_read_ids"
 
 echo -e "\n\n-- VMDK list aligned to column indices (Read) --"
 for num in "${vdisk_rd_col_numbers[@]}"; do
   printf "Column %-8s  %s\n" "$num" "${vmdk_by_col_read[$num]}"
 done
 total_data_point_files_read=${#vdisk_rd_col_numbers[@]}
-generated_files_read=()
 
-# Extract all READ columns in a single pass (efficient for large files)
+# Extract all READ columns in a single pass (efficient for large files) and
+# summarise them from the same pass. --no-save: no per-column files are written.
 echo "Started extracting Read data points based on index list..."
 echo "Extracting $total_data_point_files_read columns in a single pass (efficient)..."
-python3 "$SCRIPT_DIR/extract_columns_batch.py" "$input_file" "${vdisk_rd_col_numbers[@]}"
-
-# Build generated_files_read array
-for num in "${vdisk_rd_col_numbers[@]}"; do
-  generated_files_read+=("col_${num}.data")
-done
+tmp_stats_read=$(mktemp)
+python3 "$SCRIPT_DIR/extract_columns_batch.py" --quiet --no-save --stats "$tmp_stats_read" \
+  "$input_file" "${vdisk_rd_col_numbers[@]}"
 echo "Read extraction complete!"
 
 echo "Creating vdisk average and max read latency ms table for each vmdk (sorted by average)..."
 tmp_summary_read=$(mktemp)
-for file in "${generated_files_read[@]}"; do
-  col_num=$(printf '%s\n' "$file" | sed -n 's/.*col_\([0-9][0-9]*\)\.data/\1/p')
+while IFS=$'\t' read -r col_num sort_key min avg max samples; do
+  [ -z "$col_num" ] && continue
   vmdk_name="${vmdk_by_col_read[$col_num]:-unknown_vmdk}"
-  awk '
-    $3 ~ /^-?[0-9]+(\.[0-9]+)?$/ {
-      sum += $3
-      if (!seen || $3 > max) { max = $3; seen = 1 }
-      n++
-    }
-    END {
-      if (n > 0) {
-        avg = sum/n
-        printf "%.10f\t%.4f\t%.4f\t%s\t%s\n", avg, avg, max, FILENAME, vmdk
-      } else {
-        printf "9999999999\tNaN\tNaN\t%s\t%s\n", FILENAME, vmdk
-      }
-    }
-  ' vmdk="$vmdk_name" "$file" >> "$tmp_summary_read"
-done
+  printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
+    "$sort_key" "$min" "$avg" "$max" "$col_num" "$vmdk_name" "$samples" \
+    >> "$tmp_summary_read"
+done < "$tmp_stats_read"
+rm -f "$tmp_stats_read" "$vdisk_read_ids"
 
 echo -e "\n\033[1mSCSI Read Latency Summary (Average MilliSec/Read)\033[0m"
 echo "=========================================="
-while IFS=$'\t' read -r _avg_num avg_disp max_disp file vmdk; do
-  printf "VMDK: %s  File: %s  Average: %s  Max: %s\n" "$vmdk" "$file" "$avg_disp" "$max_disp"
-  if [ "$avg_disp" = "NaN" ]; then
-    printf "Warning: no numeric samples in %s\n" "$file"
+# Ascending by average, columns with no numeric samples last.
+while IFS=$'\t' read -r _sort_key _min avg_disp max_disp col vmdk _samples; do
+  printf "VMDK: %s  Column: %s  Average: %s  Max: %s\n" "$vmdk" "$col" "$avg_disp" "$max_disp"
+  if [ "$avg_disp" = "n/a" ]; then
+    printf "Warning: no numeric samples in column %s\n" "$col"
   fi
-done < <(sort -k1,1n "$tmp_summary_read")
+done < <(sort -k1,1n "$tmp_summary_read" | awk -F'\t' '$2 == "n/a" { late = late $0 "\n"; next } { print } END { printf "%s", late }')
+python3 "$SCRIPT_DIR/write_category_report.py" --run-dir "$run_dir" \
+  --category "Average MilliSec/Read" --top "$report_top" "$tmp_summary_read" > /dev/null
 rm -f "$tmp_summary_read"
+
+report_files=$(python3 "$SCRIPT_DIR/write_category_report.py" --run-dir "$run_dir" --index --capture "$input_file")
+printf '\nResults written to %s (%s files)\n' "$run_dir" "$report_files"

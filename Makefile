@@ -11,6 +11,9 @@ COL_ID ?= 51446
 SEARCH_PATTERN ?= scsi.*Write
 DATA_FILE = $(basename $(CSV_FILE))_col_$(COL_ID).data
 SCALE ?= 1.0
+# Per-run output directory of describe / describe-pdisk. Empty means a fresh
+# <capture>_report_<time> directory in the current directory.
+RUN_DIR ?=
 VENV_DIR = .venv
 PYTHON = $(VENV_DIR)/bin/python3
 
@@ -22,8 +25,10 @@ help:
 	@echo ""
 	@echo "Usage:"
 	@echo "  make venv                                   - Set up Python virtual environment"
-	@echo "  make describe CSV_FILE=<file>              - Describe esxtop CSV file"
-	@echo "  make describe-pdisk CSV_FILE=<file>        - Analyze Physical Disk SCSI Devices (naa.*)"
+	@echo "  make describe CSV_FILE=<file> [RUN_DIR=<dir>]"
+	@echo "                                              - Describe esxtop CSV file; results go to RUN_DIR"
+	@echo "  make describe-pdisk CSV_FILE=<file> [RUN_DIR=<dir>]"
+	@echo "                                              - Analyze Physical Disk SCSI Devices (naa.*)"
 	@echo "  make docker-stats CSV=<file>               - VM VMDK text stats, in the container"
 	@echo "  make summarize CSV_FILE=<file>             - Summarize categories and counters"
 	@echo "  make find-column CSV_FILE=<file> SEARCH_PATTERN=<pattern>"
@@ -50,6 +55,7 @@ help:
 	@echo "  COL_ID=$(COL_ID)"
 	@echo "  SEARCH_PATTERN=$(SEARCH_PATTERN)"
 	@echo "  DATA_FILE=$(DATA_FILE)"
+	@echo "  RUN_DIR=$(RUN_DIR)"
 
 # Set up virtual environment using uv
 venv:
@@ -66,12 +72,12 @@ venv:
 # Step 2: Describe collected batch data from CSV file
 describe:
 	@echo "Describing esxtop batch data from $(CSV_FILE)..."
-	./scripts/describe_extop.sh $(CSV_FILE)
+	./scripts/describe_extop.sh $(CSV_FILE) $(RUN_DIR)
 
 # Analyze Physical Disk SCSI Devices (naa.*)
 describe-pdisk: venv
 	@echo "Analyzing Physical Disk SCSI Devices from $(CSV_FILE)..."
-	./scripts/describe_physical_disk.sh $(CSV_FILE)
+	./scripts/describe_physical_disk.sh $(CSV_FILE) $(RUN_DIR)
 
 # Run the container's VM VMDK text-stats report against a capture on the host.
 #
@@ -80,7 +86,7 @@ describe-pdisk: venv
 # container cannot write back to it. Everything else runs inside the image, so
 # this target works from a clean checkout with no `make venv` and no host-side
 # matplotlib. The container's working directory is the writable scratch dir the
-# image already creates: the report drops col_*.data files beside itself, and
+# image already creates: the report writes its per-run directory there, and
 # /app is owned by root while the process runs as the unprivileged app user.
 docker-stats:
 	@test -f "$(CSV)" || { \

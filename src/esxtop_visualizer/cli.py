@@ -3,18 +3,24 @@
 
 Subcommands (plan.md PM-C.1)::
 
-    esxtop-viz describe CAPTURE.csv [--yes]       console summary + write/read latency
-    esxtop-viz stats    CAPTURE.csv [--scope vm|pdisk|both]
+    esxtop-viz describe CAPTURE.csv [RUN_DIR] [--yes]
+                                                  console summary + write/read latency
+    esxtop-viz stats    CAPTURE.csv [RUN_DIR] [--scope vm|pdisk|both]
                                                   MIN/AVG/MAX per discovered counter
     esxtop-viz list     CAPTURE.csv [--pattern RE] [--limit N] [--categories]
                                                   columns (or VM VMDK categories)
     esxtop-viz chart    CAPTURE.csv COLUMN [--scale S] [--output PNG] [--show]
                                                   extract one column and chart it
-    esxtop-viz all      CAPTURE.csv               stats for VMs and physical disks
+    esxtop-viz all      CAPTURE.csv [RUN_DIR]     stats for VMs and physical disks
 
-Every subcommand that writes ``col_*.data`` files takes ``--output-dir``
-(default: the current directory). Run as ``esxtop-viz`` once the package is
-installed, or ``python -m esxtop_visualizer`` from a checkout.
+``describe``, ``stats`` and ``all`` write their results into one per-run
+directory (layout: :mod:`esxtop_visualizer.report`): ``RUN_DIR``, else
+``$ESXTOP_RUN_DIR``, else ``<capture>_report_<YYYYmmdd-HHMMSS>`` in the current
+directory, created on the first write. ``--top N`` (or ``$ESXTOP_REPORT_TOP``,
+default 20, 0 = all) sets how many per-instance files each category gets.
+``chart`` writes ``col_N.data`` and the PNG into ``--output-dir`` (default: .).
+Run as ``esxtop-viz`` once the package is installed, or
+``python -m esxtop_visualizer`` from a checkout.
 
 ``describe`` asks before printing the latency tables, as the old script did;
 ``--yes`` or ``ESXTOP_NONINTERACTIVE=1`` answers yes.
@@ -35,6 +41,13 @@ from .parser import (
 )
 
 
+def _run_dir(args) -> str:
+    # Resolved once, so `stats --scope both` / `all` share one directory.
+    if not getattr(args, "resolved_run_dir", None):
+        args.resolved_run_dir = lib.resolve_run_dir(args.csv, args.run_dir)
+    return args.resolved_run_dir
+
+
 def _output_dir(args) -> str:
     os.makedirs(args.output_dir, exist_ok=True)
     return args.output_dir
@@ -48,8 +61,8 @@ def _cmd_describe(args) -> int:
     answer = None
     if args.yes or os.environ.get("ESXTOP_NONINTERACTIVE") == "1":
         answer = lambda _prompt: "y"  # noqa: E731
-    lib.describe_report(args.csv, sys.stdout, sys.stderr, output_dir=_output_dir(args),
-                        color=_color(args), answer=answer)
+    lib.describe_report(args.csv, sys.stdout, sys.stderr, run_dir=_run_dir(args),
+                        top=args.top, color=_color(args), answer=answer)
     return 0
 
 
@@ -57,8 +70,8 @@ def _cmd_stats(args) -> int:
     failed = False
     if args.scope in ("vm", "both"):
         try:
-            lib.vm_stats_report(args.csv, sys.stdout, sys.stderr,
-                                output_dir=_output_dir(args), color=_color(args))
+            lib.vm_stats_report(args.csv, sys.stdout, sys.stderr, run_dir=_run_dir(args),
+                                top=args.top, color=_color(args))
         except lib.DescribeError as error:
             if args.scope == "vm":
                 raise
@@ -66,8 +79,8 @@ def _cmd_stats(args) -> int:
             failed = True
     if args.scope in ("pdisk", "both"):
         try:
-            lib.pdisk_report(args.csv, sys.stdout, sys.stderr,
-                             output_dir=_output_dir(args), color=_color(args))
+            lib.pdisk_report(args.csv, sys.stdout, sys.stderr, run_dir=_run_dir(args),
+                             top=args.top, color=_color(args))
         except lib.DescribeError as error:
             if args.scope == "pdisk":
                 raise
@@ -118,38 +131,59 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
     sub.required = True
 
-    def add(name, func, help_text, writes=True):
+    def top_count(text):
+        try:
+            value = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not a whole number: {text!r}")
+        if value < 0:
+            raise argparse.ArgumentTypeError("must be 0 or more")
+        return value
+
+    def add(name, func, help_text, writes=None):
         cmd = sub.add_parser(name, help=help_text, description=help_text)
         cmd.add_argument("csv", nargs="?", default="", metavar="CAPTURE.csv",
                          help="esxtop batch-mode capture (PDH-CSV)")
-        if writes:
+        if writes == "run_dir":
+            cmd.add_argument("run_dir", nargs="?", default=None, metavar="RUN_DIR",
+                             help="per-run results directory (default: $ESXTOP_RUN_DIR, "
+                                  "else <capture>_report_<time>)")
+            cmd.add_argument("--top", type=top_count, default=None, metavar="N",
+                             help="per-instance files per category "
+                                  "(default: $ESXTOP_REPORT_TOP or 20; 0 = all)")
+        elif writes == "output_dir":
             cmd.add_argument("-o", "--output-dir", default=".",
-                             help="directory for col_*.data files (default: .)")
+                             help="directory for col_N.data and the chart (default: .)")
+        if writes:
             cmd.add_argument("--no-color", action="store_true",
                              help="no ANSI bold in headings")
         cmd.set_defaults(func=func)
         return cmd
 
     cmd = add("describe", _cmd_describe,
-              "Capture summary, VM/VMDK lists and write/read latency tables.")
+              "Capture summary, VM/VMDK lists and write/read latency tables.",
+              writes="run_dir")
     cmd.add_argument("-y", "--yes", action="store_true",
                      help="do not ask before the latency tables "
                           "(also ESXTOP_NONINTERACTIVE=1)")
 
     cmd = add("stats", _cmd_stats,
-              "MIN/AVG/MAX table for every VM VMDK counter, and/or physical disks.")
+              "MIN/AVG/MAX table for every VM VMDK counter, and/or physical disks.",
+              writes="run_dir")
     cmd.add_argument("--scope", choices=("vm", "pdisk", "both"), default="vm",
                      help="vm: VM VMDK counters (default); pdisk: naa.* devices; both")
 
-    add("all", _cmd_all, "VM VMDK stats followed by the physical-disk report.")
+    add("all", _cmd_all, "VM VMDK stats followed by the physical-disk report.",
+        writes="run_dir")
 
-    cmd = add("list", _cmd_list, "List header columns, or VM VMDK categories.", writes=False)
+    cmd = add("list", _cmd_list, "List header columns, or VM VMDK categories.")
     cmd.add_argument("--pattern", help="only columns whose header matches this regex")
     cmd.add_argument("--limit", type=int, help="print at most N columns")
     cmd.add_argument("--categories", action="store_true",
                      help='print "vm<TAB>vmdk<TAB>counter" per VM VMDK category')
 
-    cmd = add("chart", _cmd_chart, "Extract one column and save its chart as PNG.")
+    cmd = add("chart", _cmd_chart, "Extract one column and save its chart as PNG.",
+              writes="output_dir")
     cmd.add_argument("column", type=int, help="zero-based column index (see `list`)")
     cmd.add_argument("--scale", type=float, default=1.0, help="multiply values by this")
     cmd.add_argument("--output", help="PNG path (default: OUTPUT_DIR/esxtop_col_N.png)")

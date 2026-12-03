@@ -82,6 +82,16 @@ if [[ ! -r "$input_file" ]]; then
   die "The file '$input_file' is not readable!"
 fi
 
+# Per-run output directory (layout: src/esxtop_visualizer/report.py). Second
+# argument, else $ESXTOP_RUN_DIR, else a fresh <capture>_report_<time> directory
+# in the current directory (created on the first write). Nothing else is written
+# outside it.
+run_dir="${2:-${ESXTOP_RUN_DIR:-}}"
+if [[ -z "$run_dir" ]]; then
+  run_dir="$(basename "${input_file%.*}")_report_$(date +%Y%m%d-%H%M%S)"
+fi
+report_top="${ESXTOP_REPORT_TOP:-20}"
+
 echo "Reading capture summary..."
 
 # One Python pass over the header and timestamp column (esxtop_visualizer.summary)
@@ -204,7 +214,7 @@ while IFS= read -r counter; do
   # API agree on what a missing sample means: skipped, never read as zero.
   printf "\nExtracting %s %s columns in a single pass...\n" "${#col_numbers[@]}" "$counter"
   tmp_stats=$(mktemp)
-  python3 "$SCRIPT_DIR/extract_columns_batch.py" --quiet --stats "$tmp_stats" \
+  python3 "$SCRIPT_DIR/extract_columns_batch.py" --quiet --no-save --stats "$tmp_stats" \
     "$input_file" "${col_numbers[@]}"
 
   # Attach the instance name, which only this loop knows, to each column's row.
@@ -219,7 +229,12 @@ while IFS= read -r counter; do
   rm -f "$tmp_stats"
 
   print_counter_table "$counter" "$tmp_summary"
+  python3 "$SCRIPT_DIR/write_category_report.py" --run-dir "$run_dir" \
+    --category "$counter" --top "$report_top" "$tmp_summary" > /dev/null
   rm -f "$tmp_summary"
 done < <(cut -f1 "$categories_file" | sort -u)
 
 rm -f "$categories_file"
+
+report_files=$(python3 "$SCRIPT_DIR/write_category_report.py" --run-dir "$run_dir" --index --capture "$input_file")
+printf '\nResults written to %s (%s files)\n' "$run_dir" "$report_files"
