@@ -30,7 +30,8 @@ from dataclasses import dataclass
 from typing import List, Optional, Sequence, TextIO, Tuple
 
 from . import describe as lib
-from .extractor import NoSamplesError, TimeSeriesData, extract_multiple_columns
+from .extractor import NoSamplesError, TimeSeriesData
+from .load import CaptureLoad
 from .report import safe_component
 from .visualizer import resolve_figsize, resolve_output_format, y_axis_label
 
@@ -127,7 +128,8 @@ def category_report(path: str, category: str, out: TextIO, err: Optional[TextIO]
                     output_dir: str = ".", lines: Optional[int] = None,
                     color: bool = True, fmt: Optional[str] = None,
                     size: Optional[str] = None, width: Optional[float] = None,
-                    height: Optional[float] = None) -> CategoryResult:
+                    height: Optional[float] = None,
+                    load: Optional[CaptureLoad] = None) -> CategoryResult:
     """Print the MIN/AVG/MAX block for ``category`` and write its chart.
 
     The capture is read once. ``<category>.png`` and ``<category>.txt`` go into
@@ -139,6 +141,9 @@ def category_report(path: str, category: str, out: TextIO, err: Optional[TextIO]
             (default :data:`DEFAULT_LINES`; 0 = all)
         fmt: ``png`` (default) or ``svg``
         size: ``WIDTHxHEIGHT`` inches, or ``width``/``height`` (default 12x6)
+        load: Shared :class:`~esxtop_visualizer.load.CaptureLoad`; the table
+            and the chart are both made from the series it returns, so the
+            capture is parsed once for them together.
 
     Raises:
         UnknownCategoryError: ``category`` is not in the capture.
@@ -161,7 +166,7 @@ def category_report(path: str, category: str, out: TextIO, err: Optional[TextIO]
     columns = [column for column, _instance in pairs]
     w.line(f"Extracting {len(columns)} {counter} columns in a single pass...")
     try:
-        series = extract_multiple_columns(path, columns)
+        series = (load or CaptureLoad(path)).get(columns)
     except NoSamplesError as error:
         raise lib.DescribeError(str(error)) from error
     duplicates = max(ts.duplicates for ts in series.values())

@@ -50,10 +50,10 @@ from . import report as layout
 from .extractor import (
     NoSamplesError,
     TimeSeriesData,
-    extract_multiple_columns,
     series_stats,
     numeric_samples,
 )
+from .load import CaptureLoad
 from .parser import ColumnMetadata, discover_vmdk_categories, parse_csv_header
 from .summary import CaptureOverview, capture_overview
 
@@ -315,12 +315,19 @@ def _finish_run(w: "_Writer", run_dir: str, path: str) -> None:
 # Single-pass summary
 # --------------------------------------------------------------------------
 
-def _summarise(path: str, columns: List[int], w: "_Writer") -> Dict[int, TimeSeriesData]:
-    """Read ``columns`` in one pass; no per-column files are written."""
+def _summarise(load: CaptureLoad, columns: List[int],
+               w: "_Writer") -> Dict[int, TimeSeriesData]:
+    """Series for ``columns`` from the run's shared load; no per-column files.
+
+    The columns are handed back to ``load`` afterwards (the returned series
+    stay valid), so a run that reads many categories holds one category's
+    worth of series at a time once they are summarised.
+    """
     try:
-        results = extract_multiple_columns(path, columns)
+        results = load.get(columns)
     except NoSamplesError as error:
         raise DescribeError(str(error)) from error
+    load.release(columns)
 
     duplicates = max(ts.duplicates for ts in results.values())
     if duplicates:
@@ -388,7 +395,8 @@ def _stdin_confirm(prompt: str) -> Optional[str]:
 def describe_report(path: str, out: TextIO, err: Optional[TextIO] = None,
                     run_dir: Optional[str] = None, top: Optional[int] = None,
                     color: bool = True,
-                    answer: Optional[Callable[[str], Optional[str]]] = None) -> str:
+                    answer: Optional[Callable[[str], Optional[str]]] = None,
+                    load: Optional[CaptureLoad] = None) -> str:
     """The interactive console summary (``make describe``).
 
     Args:
@@ -401,6 +409,8 @@ def describe_report(path: str, out: TextIO, err: Optional[TextIO] = None,
         answer: Called with the prompt; returns the user's reply, or ``None``
             at end of input. Defaults to reading stdin. Pass
             ``lambda _prompt: "y"`` to run non-interactively.
+        load: Shared :class:`~esxtop_visualizer.load.CaptureLoad`; the Write
+            and Read tables then come from one pass over the capture.
 
     Returns:
         The run directory written.
@@ -413,6 +423,7 @@ def describe_report(path: str, out: TextIO, err: Optional[TextIO] = None,
     run_dir = resolve_run_dir(path, run_dir)
     top = resolve_top(top)
     answer = answer or _stdin_confirm
+    load = load or CaptureLoad(path)
 
     w.line("Extracting values for summary report...please wait")
     w.line("Reading capture overview (hostname, datapoint count, timestamps, interval)...")
@@ -453,6 +464,10 @@ def describe_report(path: str, out: TextIO, err: Optional[TextIO] = None,
         raise DescribeError("")
 
     lines = _column_lines(parse_csv_header(path))
+    # Both tables come from one pass over the capture.
+    for planned in ("Write", "Read"):
+        load.plan(_select(lines, lambda text, c=f"Average MilliSec/{planned}": c in text,
+                          _VMDK_NAME, "unknown_vmdk").columns)
 
     for direction, verb in (("Write", "write"), ("Read", "read")):
         counter = f"Average MilliSec/{direction}"
@@ -481,7 +496,7 @@ def describe_report(path: str, out: TextIO, err: Optional[TextIO] = None,
         else:
             w.line("Started extracting Read data points based on index list...")
         w.line(f"Extracting {len(selected.columns)} columns in a single pass (efficient)...")
-        results = _summarise(path, selected.columns, w)
+        results = _summarise(load, selected.columns, w)
         w.line("Extraction complete!" if direction == "Write" else "Read extraction complete!")
 
         w.line(f"Creating vdisk average and max {verb} latency ms table for each "
@@ -589,11 +604,15 @@ def vm_counter_columns(path: str) -> List[Tuple[str, List[Tuple[int, str]]]]:
 
 def vm_stats_report(path: str, out: TextIO, err: Optional[TextIO] = None,
                     run_dir: Optional[str] = None, top: Optional[int] = None,
-                    color: bool = True) -> List[CounterTable]:
+                    color: bool = True,
+                    load: Optional[CaptureLoad] = None) -> List[CounterTable]:
     """The non-interactive VM VMDK report the web app and docker-stats show.
 
     Writes ``<category>.txt`` and the worst ``top`` instances per counter into
-    the run directory. Returns the tables it printed.
+    the run directory. Returns the tables it printed. Every counter's columns
+    are read through one shared :class:`~esxtop_visualizer.load.CaptureLoad`
+    (``load``, or a new one), so the capture is parsed once, not once per
+    counter, within the load's memory budget.
 
     Raises:
         DescribeError: on invalid input or when the capture has no samples,
@@ -603,6 +622,7 @@ def vm_stats_report(path: str, out: TextIO, err: Optional[TextIO] = None,
     check_input_file(path)
     run_dir = resolve_run_dir(path, run_dir)
     top = resolve_top(top)
+    load = load or CaptureLoad(path)
     w.line("Reading capture summary...")
     overview = read_overview(path)
     _print_overview_block(w, overview)
@@ -620,6 +640,7 @@ def vm_stats_report(path: str, out: TextIO, err: Optional[TextIO] = None,
     if not counters:
         raise DescribeError(f"no VM VMDK categories found in '{path}'.")
     w.line(f"\n\nFound {len(counters)} VM VMDK stat categories.")
+    load.plan(column for _counter, pairs in counters for column, _instance in pairs)
 
     tables = []
     for counter, pairs in counters:
@@ -627,7 +648,7 @@ def vm_stats_report(path: str, out: TextIO, err: Optional[TextIO] = None,
             raise DescribeError(f"no matching columns for '{counter}' in '{path}'")
         columns = [column for column, _instance in pairs]
         w.line(f"\nExtracting {len(columns)} {counter} columns in a single pass...")
-        results = _summarise(path, columns, w)
+        results = _summarise(load, columns, w)
         table = CounterTable(counter, _rows(results, dict(pairs), "unknown_vmdk"))
         _print_counter_table(w, table)
         _write_category(run_dir, counter, [_row_line(r) for r in table.rows],
@@ -687,9 +708,25 @@ def _print_pdisk_table(w: _Writer, title: str, lines: List[str]) -> None:
     w.line(footer)
 
 
+def _pdisk_select(lines, counter: str) -> SelectedColumns:
+    return _select(
+        lines,
+        lambda text: bool(re.search(r"Physical Disk SCSI Device.*naa\.", text))
+        and counter in text,
+        _DEVICE_NAME, "unknown_device",
+    )
+
+
+def _pdisk_columns(lines) -> List[int]:
+    """Read then Write driver-latency columns, the order the report reads them."""
+    return [column for direction in ("Read", "Write")
+            for column in _pdisk_select(lines, f"Average Driver MilliSec/{direction}").columns]
+
+
 def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
                  run_dir: Optional[str] = None, top: Optional[int] = None,
-                 color: bool = True) -> Dict[str, List[LatencyRow]]:
+                 color: bool = True,
+                 load: Optional[CaptureLoad] = None) -> Dict[str, List[LatencyRow]]:
     """Physical-disk driver latency report (``make describe-pdisk``).
 
     Writes ``<category>.txt`` and ``devices/<device>/<category>.txt`` into the
@@ -703,6 +740,7 @@ def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
     check_input_file(path)
     run_dir = resolve_run_dir(path, run_dir)
     top = resolve_top(top)
+    load = load or CaptureLoad(path)
     rule = "=" * 42
     dash = "-" * 42
     w.line()
@@ -721,18 +759,14 @@ def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
     w.line(dash)
 
     lines = _column_lines(parse_csv_header(path))
+    load.plan(_pdisk_columns(lines))
     tables: Dict[str, List[LatencyRow]] = {}
     for direction in ("Read", "Write"):
         counter = f"Average Driver MilliSec/{direction}"
         w.line("\n\n" + rule)
         w.line(f"Creating Physical Disk {direction} Latency Table...")
         w.line(rule)
-        selected = _select(
-            lines,
-            lambda text: bool(re.search(r"Physical Disk SCSI Device.*naa\.", text))
-            and counter in text,
-            _DEVICE_NAME, "unknown_device",
-        )
+        selected = _pdisk_select(lines, counter)
         w.line(f"Found {len(selected.listing)} physical disk {direction.lower()} "
                "latency columns.")
         if not selected.listing:
@@ -741,7 +775,7 @@ def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
                 f"'{counter}' in '{path}'"
             )
         w.line(f"Extracting {len(selected.columns)} columns in a single pass...")
-        results = _summarise(path, selected.columns, w)
+        results = _summarise(load, selected.columns, w)
         rows = _rows(results, selected.names, "unknown_device")
         row_lines = [_row_line(r) for r in rows]
         _print_pdisk_table(
@@ -765,6 +799,24 @@ REPORTS = {
 }
 
 
+def plan_report_columns(load: CaptureLoad, reports: Sequence[str]) -> None:
+    """Tell ``load`` every column the named reports will read.
+
+    ``reports`` holds names from :data:`REPORTS`. Run back to back on one
+    capture, the reports then share a pass instead of making one each. This
+    is only a hint: a capture the reports cannot read (no header, no VM
+    VMDK counters) plans nothing and the reports raise their usual errors.
+    """
+    try:
+        if "describe" in reports:
+            load.plan(column for _counter, pairs in vm_counter_columns(load.path)
+                      for column, _instance in pairs)
+        if "describe-pdisk" in reports:
+            load.plan(_pdisk_columns(_column_lines(parse_csv_header(load.path))))
+    except (DescribeError, OSError, ValueError):
+        pass
+
+
 @dataclass
 class ReportResult:
     """Text of one report run, as the web app shows it."""
@@ -776,9 +828,13 @@ class ReportResult:
 
 
 def run_report(name: str, path: str, run_dir: str, color: bool = False,
-               top: Optional[int] = None) -> ReportResult:
+               top: Optional[int] = None,
+               load: Optional[CaptureLoad] = None) -> ReportResult:
     """Run report ``name`` (``describe`` or ``describe-pdisk``) in-process,
     writing its results into ``run_dir``.
+
+    Pass one ``load`` to several calls on the same capture (after
+    :func:`plan_report_columns`) to parse it once for all of them.
 
     Never raises for a report failure: the partial output and the
     ``Error: ...`` text are returned, as the web app expects.
@@ -786,7 +842,7 @@ def run_report(name: str, path: str, run_dir: str, color: bool = False,
     report = REPORTS[name]
     out, err = io.StringIO(), io.StringIO()
     try:
-        report(path, out, err, run_dir=run_dir, top=top, color=color)
+        report(path, out, err, run_dir=run_dir, top=top, color=color, load=load)
     except DescribeError as error:
         message = f"Error: {error.message}" if error.message else "Report stopped."
         return ReportResult(out.getvalue(), False, message, err.getvalue())

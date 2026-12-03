@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-import esxtop_visualizer.category as category_module
+import esxtop_visualizer.extractor as extractor_module
 from esxtop_visualizer import describe as lib
 from esxtop_visualizer.cli import main
 from esxtop_visualizer.category import (
@@ -81,8 +81,8 @@ def test_stats_figures_match_the_stats_command_output(capture, tmp_path, capsys)
 
 def test_capture_is_read_once(capture, tmp_path, monkeypatch):
     calls = []
-    real = category_module.extract_multiple_columns
-    monkeypatch.setattr(category_module, "extract_multiple_columns",
+    real = extractor_module.extract_multiple_columns
+    monkeypatch.setattr(extractor_module, "extract_multiple_columns",
                         lambda *a, **k: calls.append(a) or real(*a, **k))
 
     category_report(str(capture), WRITE, io.StringIO(), output_dir=str(tmp_path / "o"))
