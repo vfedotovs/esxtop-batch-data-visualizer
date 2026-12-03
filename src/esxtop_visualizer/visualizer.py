@@ -22,9 +22,9 @@ SUPPORTED_FORMATS = ("png", "svg")
 _UNIT_RULES: List[Tuple[re.Pattern, str]] = [
     (re.compile(r"millisec", re.I), "ms"),
     (re.compile(r"microsec|µs|\busec\b", re.I), "µs"),
-    (re.compile(r"mbytes.*(/s(ec)?)|mb/?s\b", re.I), "MB/s"),
-    (re.compile(r"kbytes.*(/s(ec)?)|kb/?s\b", re.I), "KB/s"),
-    (re.compile(r"gbytes.*(/s(ec)?)|gb/?s\b", re.I), "GB/s"),
+    (re.compile(r"mbytes.*(/s(ec)?)|mb/?s(?:ec)?\b|mbps\b|mbwritten|mbread", re.I), "MB/s"),
+    (re.compile(r"kbytes.*(/s(ec)?)|kb/?s(?:ec)?\b|kbps\b", re.I), "KB/s"),
+    (re.compile(r"gbytes.*(/s(ec)?)|gb/?s(?:ec)?\b|gbps\b", re.I), "GB/s"),
     (re.compile(r"mbits.*(/s(ec)?)", re.I), "Mb/s"),
     (re.compile(r"kbits.*(/s(ec)?)", re.I), "Kb/s"),
     (re.compile(r"/sec|/s\b", re.I), "/sec"),
@@ -35,7 +35,7 @@ _UNIT_RULES: List[Tuple[re.Pattern, str]] = [
 # A title that contains one of these is treated as a bare counter name when
 # there is no " - " separator (so a custom title like "My Chart" stays generic).
 _COUNTER_HINT = re.compile(
-    r"millisec|/sec|mbytes|kbytes|gbytes|mbits|kbits|%|i/os",
+    r"millisec|/sec|mbytes|kbytes|gbytes|mbits|kbits|%|i/os|kbps|mbps|gbps|throughput|mbwritten|mbread",
     re.I,
 )
 
