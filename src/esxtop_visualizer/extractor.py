@@ -8,30 +8,126 @@ in PDH-CSV format esxtop batch exports.
 import csv
 import re
 from collections import OrderedDict
+from datetime import datetime
 from typing import (
-    Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple,
+    Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple, Union,
 )
+
+# Timestamp formats esxtop batch exports are seen in (see parse_timestamp()).
+# US format, optional fractional seconds:   10/03/2025 12:00:00[.123]
+# ISO 8601, 'T' or space separator, optional seconds, fractional seconds and
+# UTC offset:                               2025-10-03T12:00:00.123Z
+_US_TIMESTAMP = re.compile(
+    r'(?P<month>\d{1,2})/(?P<day>\d{1,2})/(?P<year>\d{4})[ T]'
+    r'(?P<hour>\d{1,2}):(?P<minute>\d{2}):(?P<second>\d{2})'
+    r'(?:[.,](?P<fraction>\d+))?'
+)
+_ISO_TIMESTAMP = re.compile(
+    r'(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})[T ]'
+    r'(?P<hour>\d{2}):(?P<minute>\d{2})(?::(?P<second>\d{2})'
+    r'(?:[.,](?P<fraction>\d+))?)?'
+    r'(?:\s?(?:Z|[+-]\d{2}(?::?\d{2})?))?'
+)
+
+SUPPORTED_TIMESTAMP_FORMATS = (
+    "MM/DD/YYYY HH:MM:SS[.fff]",
+    "YYYY-MM-DD[T ]HH:MM[:SS[.fff]][Z|+HH:MM]",
+)
+
+
+def parse_timestamp(text: str) -> Optional[datetime]:
+    """Parse an esxtop timestamp cell into a naive :class:`datetime`.
+
+    Accepts the US format ``MM/DD/YYYY HH:MM:SS`` with or without fractional
+    seconds, and ISO 8601 (``YYYY-MM-DDTHH:MM:SS``, ``T`` or space separator,
+    seconds and fractional seconds optional, optional ``Z`` / UTC offset).
+    Surrounding whitespace and quotes are ignored. An ISO UTC offset is
+    accepted but dropped: the wall-clock time as written is kept, as for the
+    US format.
+
+    Returns ``None`` when ``text`` is not a timestamp (or is an impossible
+    date such as month 13).
+    """
+    text = text.strip().strip('"').strip()
+    if not text:
+        return None
+
+    match = _US_TIMESTAMP.fullmatch(text) or _ISO_TIMESTAMP.fullmatch(text)
+    if match is None:
+        return None
+
+    parts = match.groupdict()
+    fraction = parts.get('fraction') or ''
+    microsecond = int((fraction + '000000')[:6]) if fraction else 0
+    try:
+        return datetime(
+            int(parts['year']), int(parts['month']), int(parts['day']),
+            int(parts['hour']), int(parts['minute']),
+            int(parts.get('second') or 0), microsecond,
+        )
+    except ValueError:
+        return None
+
+
+def format_timestamp(moment: datetime) -> str:
+    """Format ``moment`` as ``MM/DD/YYYY HH:MM:SS``, plus ``.ffffff`` if needed.
+
+    This is the form written to ``.data`` files; :func:`parse_timestamp`
+    reads it back.
+    """
+    text = moment.strftime("%m/%d/%Y %H:%M:%S")
+    if moment.microsecond:
+        text += ".%06d" % moment.microsecond
+    return text
+
+
+class NoSamplesError(ValueError):
+    """Raised when an extraction finds no timestamped rows at all."""
+
+
+class ColumnIndexError(ValueError):
+    """Raised when a requested column index is outside the CSV's columns."""
 
 
 class TimeSeriesData:
     """Represents extracted time series data with timestamp-value pairs.
 
-    Internally uses OrderedDict to maintain temporal sequence.
+    Samples are keyed by the *parsed* :class:`datetime`, so equivalent
+    spellings of one instant (``12:00:00``, ``12:00:00.000``, ISO) share a key
+    while distinct fractional-second samples stay distinct. Insertion order is
+    kept. Iterating yields ``(timestamp_text, value)`` pairs, where the text is
+    in the ``MM/DD/YYYY HH:MM:SS[.ffffff]`` form :func:`format_timestamp`
+    writes.
 
     Attributes:
-        data: Ordered dictionary mapping timestamps to values
+        data: Ordered dictionary mapping datetimes to values
+        duplicates: Number of points added whose timestamp was already present
+            (the later value replaces the earlier one)
     """
 
     def __init__(self):
-        self.data: Dict[str, Optional[float]] = OrderedDict()
+        self.data: Dict[datetime, Optional[float]] = OrderedDict()
+        self.duplicates = 0
 
-    def add_point(self, timestamp: str, value: Optional[float]) -> None:
+    def add_point(self, timestamp: Union[str, datetime],
+                  value: Optional[float]) -> None:
         """Add a data point to the time series.
 
         Args:
-            timestamp: Timestamp string in MM/DD/YYYY HH:MM:SS format
+            timestamp: A datetime, or a timestamp string in any format
+                :func:`parse_timestamp` accepts
             value: Numeric value or None for missing data
+
+        Raises:
+            ValueError: If ``timestamp`` is a string that is not a timestamp
         """
+        if isinstance(timestamp, str):
+            parsed = parse_timestamp(timestamp)
+            if parsed is None:
+                raise ValueError(f"Unrecognised timestamp: {timestamp!r}")
+            timestamp = parsed
+        if timestamp in self.data:
+            self.duplicates += 1
         self.data[timestamp] = value
 
     def __len__(self) -> int:
@@ -39,8 +135,9 @@ class TimeSeriesData:
         return len(self.data)
 
     def __iter__(self) -> Iterator[Tuple[str, Optional[float]]]:
-        """Iterate over (timestamp, value) pairs."""
-        return iter(self.data.items())
+        """Iterate over (timestamp text, value) pairs."""
+        for moment, value in self.data.items():
+            yield format_timestamp(moment), value
 
     def __repr__(self) -> str:
         return f"TimeSeriesData({len(self)} points)"
@@ -99,15 +196,44 @@ def series_stats(series: Iterable[Any]) -> Optional[SeriesStats]:
     return SeriesStats(min(values), max(values), sum(values) / len(values))
 
 
-# Timestamp pattern: MM/DD/YYYY HH:MM:SS (quoted in CSV)
-TIMESTAMP_PATTERN = re.compile(r'\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}')
+def _find_timestamp(row: List[str]) -> Optional[datetime]:
+    """Return the first timestamp in ``row``, or None if it has none."""
+    for cell in row:
+        moment = parse_timestamp(cell)
+        if moment is not None:
+            return moment
+    return None
+
+
+def _check_columns(header: List[str], column_indices: Iterable[int]) -> None:
+    """Raise ColumnIndexError for an index outside the header's columns."""
+    width = len(header)
+    for col_idx in column_indices:
+        if not 0 <= col_idx < width:
+            raise ColumnIndexError(
+                f"Column index {col_idx} is out of range: the CSV has "
+                f"{width} columns (valid indices are 0 to {width - 1})"
+            )
+
+
+def _no_samples_error(filename: str, first_data_row: Optional[List[str]]) -> NoSamplesError:
+    message = (
+        f"No data points extracted from '{filename}': no row has a "
+        f"recognised timestamp. Supported formats: "
+        f"{'; '.join(SUPPORTED_TIMESTAMP_FORMATS)}."
+    )
+    if first_data_row:
+        message += f" First cell of the first data row: {first_data_row[0]!r}."
+    return NoSamplesError(message)
 
 
 def extract_column_data(filename: str, column_index: int) -> TimeSeriesData:
     """Extract time series data from a specific CSV column.
 
     Scans CSV rows looking for timestamp cells, then extracts the corresponding
-    value from the specified column index.
+    value from the specified column index. Timestamps may be US format
+    (``MM/DD/YYYY HH:MM:SS``, optionally with fractional seconds) or ISO 8601;
+    see :func:`parse_timestamp`.
 
     Args:
         filename: Path to CSV file
@@ -118,39 +244,16 @@ def extract_column_data(filename: str, column_index: int) -> TimeSeriesData:
 
     Raises:
         FileNotFoundError: If CSV file doesn't exist
-        ValueError: If CSV cannot be parsed
+        ColumnIndexError: If column_index is outside the CSV's columns
+        NoSamplesError: If no row has a recognised timestamp
+        ValueError: If CSV cannot be parsed (the two errors above are
+            ValueError subclasses)
 
     Example:
         >>> data = extract_column_data("esxtop_batch.csv", 100)
         >>> print(f"Extracted {len(data)} data points")
     """
-    time_series = TimeSeriesData()
-
-    try:
-        with open(filename, newline='', encoding='utf-8-sig') as csvfile:
-            reader = csv.reader(csvfile)
-
-            for row in reader:
-                # Look for timestamp in any column
-                for cell in row:
-                    cell_clean = cell.strip('"')
-                    if TIMESTAMP_PATTERN.fullmatch(cell_clean):
-                        timestamp = cell_clean
-
-                        # Extract value from target column
-                        try:
-                            value = float(row[column_index])
-                            time_series.add_point(timestamp, value)
-                        except (IndexError, ValueError):
-                            time_series.add_point(timestamp, None)
-                        break
-
-        return time_series
-
-    except FileNotFoundError:
-        raise FileNotFoundError(f"CSV file '{filename}' not found")
-    except Exception as e:
-        raise ValueError(f"Error extracting data: {e}")
+    return extract_multiple_columns(filename, [column_index])[column_index]
 
 
 def save_time_series(time_series: TimeSeriesData, output_file: str) -> None:
@@ -267,35 +370,48 @@ def extract_multiple_columns(
     """
     # Initialize TimeSeriesData for each column
     time_series_map = {idx: TimeSeriesData() for idx in column_indices}
+    header: Optional[List[str]] = None
+    first_data_row: Optional[List[str]] = None
+    samples = 0
 
     try:
         with open(filename, newline='', encoding='utf-8-sig') as csvfile:
             reader = csv.reader(csvfile)
 
             for row in reader:
+                if header is None:
+                    # The first row fixes the column count. It is still
+                    # scanned below, so a headerless file loses no sample.
+                    header = row
+                    _check_columns(header, column_indices)
+                elif first_data_row is None and row:
+                    first_data_row = row
+
                 # Look for timestamp in any column
-                timestamp = None
-                for cell in row:
-                    cell_clean = cell.strip('"')
-                    if TIMESTAMP_PATTERN.fullmatch(cell_clean):
-                        timestamp = cell_clean
-                        break
+                timestamp = _find_timestamp(row)
+                if timestamp is None:
+                    continue
 
-                if timestamp:
-                    # Extract value from each target column
-                    for col_idx in column_indices:
-                        try:
-                            value = float(row[col_idx])
-                            time_series_map[col_idx].add_point(timestamp, value)
-                        except (IndexError, ValueError):
-                            time_series_map[col_idx].add_point(timestamp, None)
-
-        return time_series_map
+                samples += 1
+                # Extract value from each target column
+                for col_idx in column_indices:
+                    try:
+                        value = float(row[col_idx])
+                        time_series_map[col_idx].add_point(timestamp, value)
+                    except (IndexError, ValueError):
+                        time_series_map[col_idx].add_point(timestamp, None)
 
     except FileNotFoundError:
         raise FileNotFoundError(f"CSV file '{filename}' not found")
+    except ColumnIndexError:
+        raise
     except Exception as e:
         raise ValueError(f"Error extracting data: {e}")
+
+    if samples == 0:
+        raise _no_samples_error(filename, first_data_row)
+
+    return time_series_map
 
 
 def save_extracted_columns(
