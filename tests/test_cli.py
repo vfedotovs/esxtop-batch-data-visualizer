@@ -103,7 +103,7 @@ def test_all_reports_both_and_fails_if_either_fails(tmp_path, capsys):
 def test_list_columns_and_categories(capsys):
     assert main(["list", str(FIXTURE), "--pattern", "scsi0:1", "--limit", "1"]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "Column 5 RAW \\\\esx01.example.com\\Virtual Disk(VM0:scsi0:1)\\Average MilliSec/Read' "]
+        "Column 5 RAW \\\\esx01.example.com\\Virtual Disk(VM0:scsi0:1)\\Average MilliSec/Read"]
 
     assert main(["list", str(FIXTURE), "--categories"]) == 0
     assert "VM0\tscsi0:0\tAverage MilliSec/Write" in capsys.readouterr().out.splitlines()
