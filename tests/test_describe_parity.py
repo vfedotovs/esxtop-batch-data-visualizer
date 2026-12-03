@@ -9,7 +9,9 @@ same contents and, on success, the same stderr (bar grep's "stray \\"
 warnings).
 
 Known, intended differences are not asserted here: where bash exited 1 with
-nothing on stderr (no answer at the prompt) Python now says why.
+nothing on stderr (no answer at the prompt) Python now says why, and the
+Python extractor warns on stderr when a truncated data row is recorded as a
+missing value rather than failing the report.
 
 The physical-disk report has since grown (#47): ``eui.*``/``t10.*`` devices and
 a MIN column. Its cases run with ``ESXTOP_PDISK_PREFIXES=naa.`` -- the bash
@@ -43,6 +45,12 @@ pytestmark = pytest.mark.skipif(
 
 SCRIPTS = ("describe_extop.sh", "describe_extop_web.sh", "describe_physical_disk.sh")
 STRAY = re.compile(r"^grep: warning: stray \\ before .*\n", re.M)
+# New extractor warning (#35): not in the frozen bash scripts.
+SHORT_ROW = re.compile(
+    r"^Warning: \d+ data row\(s\) in '.*' are shorter than the header "
+    r"\(\d+ columns\); missing cells were recorded as missing values\.\n",
+    re.M,
+)
 
 
 def _legacy_pdisk_table(text):
@@ -83,7 +91,10 @@ def _run(script, csv_path, cwd, stdin, new=False):
     stdout = proc.stdout
     if new and script.name == "describe_physical_disk.sh":
         stdout = _legacy_pdisk_table(stdout)
-    return proc.returncode, stdout, STRAY.sub("", proc.stderr), files
+    # Both sides may emit the short-row warning (legacy bash calls the same
+    # extractor), but not the same number of times, so drop it before compare.
+    stderr = SHORT_ROW.sub("", STRAY.sub("", proc.stderr))
+    return proc.returncode, stdout, stderr, files
 
 
 def _captures(tmp):

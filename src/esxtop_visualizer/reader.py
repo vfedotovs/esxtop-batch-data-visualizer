@@ -200,9 +200,11 @@ class ColumnScanner:
     cell is not a timestamp (the header, stray lines) are split in full.
 
     After iteration: ``header`` is the first record, ``first_data_cell`` the
-    first cell of the first non-empty record after it (or ``None``), and
-    ``samples`` the number of timestamped rows. ``on_header(header)`` runs
-    before any row is yielded, so it can reject out-of-range columns early.
+    first cell of the first non-empty record after it (or ``None``),
+    ``samples`` the number of timestamped rows, and ``short_rows`` the number
+    of non-empty data rows shorter than the header (missing cells are still
+    recorded). ``on_header(header)`` runs before any row is yielded, so it can
+    reject out-of-range columns early.
     """
 
     def __init__(self, filename: str, columns: Sequence[int],
@@ -217,6 +219,7 @@ class ColumnScanner:
         self.header: Optional[List[str]] = None
         self.first_data_cell: Optional[str] = None
         self.samples = 0
+        self.short_rows = 0
         self.bytes_read = 0
 
     def _lines(self, handle: TextIO) -> Iterator[str]:
@@ -256,8 +259,14 @@ class ColumnScanner:
                     self.header = list(fields)
                     if self.on_header is not None:
                         self.on_header(self.header)
-                elif self.first_data_cell is None and fields:
-                    self.first_data_cell = fields[0]
+                elif fields:
+                    if self.first_data_cell is None:
+                        self.first_data_cell = fields[0]
+                    # A truncated row is kept (missing cells become None) but
+                    # must be counted so extract_multiple_columns can warn.
+                    width = len(fields) if complete else _field_count(raw)
+                    if width < len(self.header):
+                        self.short_rows += 1
                 if not fields:
                     continue
 
@@ -273,6 +282,17 @@ class ColumnScanner:
 
         if self.progress is not None:
             self.progress.finish(self.bytes_read)
+
+
+def _field_count(raw: str) -> int:
+    """Number of CSV fields in a line ``_fast_split`` already accepted."""
+    line = raw.rstrip("\r\n")
+    if not line:
+        return 0
+    if '"' not in line:
+        return line.count(",") + 1
+    # Simple quoted form: "a","b","c" — every comma is a separator.
+    return line[1:-1].count('","') + 1
 
 
 def _cells(fields: Sequence[str], columns: Sequence[int], pick) -> Sequence[str]:
