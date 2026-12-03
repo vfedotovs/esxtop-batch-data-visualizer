@@ -31,7 +31,10 @@ Subcommands (plan.md PM-C.1)::
 ``describe``, ``stats`` and ``all`` write their results into one per-run
 directory (layout: :mod:`esxtop_visualizer.report`): ``RUN_DIR``, else
 ``$ESXTOP_RUN_DIR``, else ``<capture>_report_<YYYYmmdd-HHMMSS>`` in the current
-directory, created on the first write. ``--top N`` (or ``$ESXTOP_REPORT_TOP``,
+directory, created on the first write. When the run finishes it also writes
+``index.md``, a Markdown summary that links every chart and stats block and
+tabulates min/max/average (and percentiles, when present) across categories.
+``--top N`` (or ``$ESXTOP_REPORT_TOP``,
 default 20, 0 = all) sets how many per-instance files each category gets.
 ``all`` also honours ``--only`` / ``--exclude KIND=PATTERN`` (KIND is vm,
 vmdk, device or category; PATTERN is a name or glob) to restrict the run;

@@ -28,7 +28,8 @@ see no change.
 Results go into one per-run directory (layout: :mod:`esxtop_visualizer.report`):
 ``<category>.txt`` per category, the worst ``top`` instances as
 ``<vm>/<vmdk>/<category>.txt`` (``<vm>/rollup/`` for VM-level rollups,
-``devices/<device>/`` for physical disks) and ``index.txt``. No per-column
+``devices/<device>/`` for physical disks), ``index.txt``, and a Markdown
+summary index (``index.md``). No per-column
 ``col_*.data`` / ``.meta`` files are written, the directory is created on the
 first write only, and nothing depends on, or changes, the process working
 directory. See :func:`resolve_run_dir` for where the directory goes.
@@ -47,6 +48,7 @@ from decimal import Decimal
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, TextIO, Tuple
 
 from . import report as layout
+from .summary_index import write_summary_index
 from .extractor import (
     NoSamplesError,
     TimeSeriesData,
@@ -309,6 +311,7 @@ def _write_category(run_dir: str, counter: str, lines: List[str], kind: str,
 
 
 def _finish_run(w: "_Writer", run_dir: str, path: str) -> None:
+    write_summary_index(run_dir, path)
     files = layout.write_index(run_dir, path)
     w.line(f"\nResults written to {run_dir} ({len(files)} files)")
 

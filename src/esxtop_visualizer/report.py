@@ -6,6 +6,7 @@ needs no per-column files: it used to write a ``col_<n>.data`` and a
 capture. Results now go into one *run directory* with this layout::
 
     <run_dir>/
+        index.md                         Markdown summary: links and min/avg/max table
         index.txt                        what the run covers and the files in it
         <category>.txt                   the full table for one category
         <vm>/<vmdk>/<category>.txt       one instance, worst ``top`` per category

@@ -148,6 +148,7 @@ Override `IMAGE=` to run a published tag instead of a locally built one.
    leaves a few hundred:
    ```
    run_dir/
+   ├── index.md                           # summary: min/avg/max table and links
    ├── index.txt                          # files in this run
    ├── Average_MilliSec_Write.txt         # every instance, worst first (one per category)
    ├── <vm>/<vmdk>/<category>.txt         # the worst instances of each category
