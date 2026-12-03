@@ -4,25 +4,6 @@ set -euo pipefail
 # Resolve script directory for reliable Python script paths
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-# Timestamp cells, as one ERE: US "MM/DD/YYYY HH:MM:SS[.fff]" or ISO 8601
-# "YYYY-MM-DD[T ]HH:MM[:SS[.fff]][Z|+HH:MM]", optionally quoted. Keep in step
-# with parse_timestamp() in src/esxtop_visualizer/extractor.py.
-TS_GREP_RE='^"?([0-9]{1,2}/[0-9]{1,2}/[0-9]{4}[ T][0-9]{1,2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?|[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?[ ]?(Z|[+-][0-9]{2}(:?[0-9]{2})?)?)"?[[:space:]]*$'
-
-# Unix time of a timestamp cell, parsed by the same code the extractor uses so
-# every accepted format works on Linux and macOS alike.
-timestamp_epoch() {
-  PYTHONPATH="$SCRIPT_DIR/../src${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
-import sys
-from datetime import datetime
-from esxtop_visualizer.extractor import parse_timestamp
-moment = parse_timestamp(sys.argv[1])
-if moment is None:
-    sys.exit(1)
-print(int((moment - datetime(1970, 1, 1)).total_seconds()))
-' "$1"
-}
-
 die() {
   printf 'Error: %s\n' "$*" >&2
   exit 1
@@ -103,42 +84,30 @@ fi
 
 echo "Reading capture summary..."
 
-# echo "-- esxtop batch capture was run on ESXi hostname: --"
-hostname=$(tr ',' '\n' < "$input_file" | tr -d " "  | awk -F "\\" '{print $3}' | uniq | tr '\n' ' ')
-
-
-# echo "-- Extract batchmode collected datapoint iteration count --"
-timestamps=$(tr ',' '\n' < "$input_file" | grep -E "$TS_GREP_RE" || true)
-if [[ -z "$timestamps" ]]; then
-  die "no data points found in '$input_file': no cell is a recognised timestamp (MM/DD/YYYY HH:MM:SS[.fff] or ISO 8601)."
-fi
-iteration_count=$(printf '%s\n' "$timestamps" | wc -l | tr -d ' ')
-
-# echo "-- Extract batchmode range interval first 3 data points --"
-first_ts=$(printf '%s\n' "$timestamps" | head -n 1)
-
-# echo "-- Extract batchmode range interval last  3 data points --"
-last_ts=$(printf '%s\n' "$timestamps" | tail -n 1)
-
-clean_first_ts=$(echo "$first_ts" | tr -d '"')
-clean_last_ts=$(echo "$last_ts" | tr -d '"')
-
-
-# Convert to Unix timestamps
-first_epoch=$(timestamp_epoch "$clean_first_ts")
-last_epoch=$(timestamp_epoch "$clean_last_ts")
-
-
-# Calculate the difference
-interval_sec=$((last_epoch - first_epoch))
+# One Python pass over the header and timestamp column (esxtop_visualizer.summary)
+# gives hostname(s), sample count, first/last timestamp and duration, with no
+# dependence on GNU date or the host locale. Output is key<TAB>value lines.
+overview_hostname=""
+overview_count=""
+overview_first=""
+overview_last=""
+interval_sec=""
+overview=$(python3 "$SCRIPT_DIR/capture_overview.py" "$input_file") || exit 1
+while IFS=$'\t' read -r key value; do
+  case "$key" in
+    hostnames)        overview_hostname="$value" ;;
+    sample_count)     overview_count="$value" ;;
+    first_text)       overview_first="$value" ;;
+    last_text)        overview_last="$value" ;;
+    duration_seconds) interval_sec="$value" ;;
+  esac
+done <<< "$overview"
 
 # Print
 
-# Trim surrounding whitespace and the quotes the CSV carries, so the values
-# line up under a fixed label width. Emoji are deliberately absent from this
-# block: they render double-width in a monospace console and knock every
-# following column out of alignment.
-clean_hostname=$(printf '%s' "$hostname" | awk '{$1=$1; print}')
+# The overview values are already trimmed and unquoted. Emoji are deliberately
+# absent from the block below: they render double-width in a monospace console
+# and knock every following column out of alignment.
 
 # Humanise the interval alongside the raw seconds.
 if [ "$interval_sec" -ge 60 ] 2>/dev/null; then
@@ -151,10 +120,10 @@ fi
 echo
 echo -e "\033[1mESXTOP BATCH MODE SUMMARY\033[0m"
 echo "==================================================================="
-printf "  %-18s : %s\n" "Hostname"        "$clean_hostname"
-printf "  %-18s : %s\n" "Data points"     "$iteration_count"
-printf "  %-18s : %s\n" "First timestamp" "$clean_first_ts"
-printf "  %-18s : %s\n" "Last timestamp"  "$clean_last_ts"
+printf "  %-18s : %s\n" "Hostname"        "$overview_hostname"
+printf "  %-18s : %s\n" "Data points"     "$overview_count"
+printf "  %-18s : %s\n" "First timestamp" "$overview_first"
+printf "  %-18s : %s\n" "Last timestamp"  "$overview_last"
 printf "  %-18s : %s\n" "Duration"        "$interval_display"
 echo "==================================================================="
 
