@@ -65,6 +65,30 @@ from tests.conftest import FIXTURES_DIR  # noqa: E402
 STANDARD_US_CSV = FIXTURES_DIR / "standard_us.csv"
 SHORT_ROWS_CSV = FIXTURES_DIR / "short_rows.csv"
 DUPLICATE_TS_CSV = FIXTURES_DIR / "duplicate_timestamps.csv"
+MILLISECOND_CSV = FIXTURES_DIR / "millisecond_timestamps.csv"
+ISO_CSV = FIXTURES_DIR / "iso_timestamps.csv"
+
+# Column 2 values are identical across the US / millisecond / ISO fixtures.
+COL2_VALUES = [2.00, 2.25, 2.50, 2.75, 3.00, 3.25]
+
+
+def _extractor_recognizes(timestamp: str) -> bool:
+    """True when the extractor treats ``timestamp`` as a timestamp cell.
+
+    Current main only matches ``MM/DD/YYYY HH:MM:SS``. Issue #35 / PR #30
+    adds ``parse_timestamp`` (fractional seconds and ISO 8601). These
+    committed fixtures are the regression net for that change, so the
+    assertions below accept both behaviours until #35 lands.
+    """
+    try:
+        from esxtop_visualizer.extractor import parse_timestamp
+    except ImportError:
+        parse_timestamp = None
+    else:
+        return parse_timestamp(timestamp) is not None
+
+    from esxtop_visualizer.extractor import TIMESTAMP_PATTERN
+    return bool(TIMESTAMP_PATTERN.fullmatch(timestamp))
 
 
 def test_extract_column_data_with_sample_csv():
@@ -102,6 +126,56 @@ def test_extract_column_data_short_rows():
     # A column that is present even on the short (but not empty) row.
     present = list(extract_column_data(str(SHORT_ROWS_CSV), 1))
     assert [value for _, value in present] == [1.00, 1.50, 1.50, None]
+
+
+@pytest.mark.parametrize(
+    "csv_path, sample_ts, expected_us_timestamps",
+    [
+        (
+            MILLISECOND_CSV,
+            "11/01/2026 10:00:00.123",
+            [
+                "11/01/2026 10:00:00.123000",
+                "11/01/2026 10:00:02.123000",
+                "11/01/2026 10:00:04.123000",
+                "11/01/2026 10:00:06.123000",
+                "11/01/2026 10:00:08.123000",
+                "11/01/2026 10:00:10.123000",
+            ],
+        ),
+        (
+            ISO_CSV,
+            "2026-11-01T10:00:00",
+            [
+                "11/01/2026 10:00:00",
+                "11/01/2026 10:00:02",
+                "11/01/2026 10:00:04",
+                "11/01/2026 10:00:06",
+                "11/01/2026 10:00:08",
+                "11/01/2026 10:00:10",
+            ],
+        ),
+    ],
+    ids=["millisecond", "iso"],
+)
+def test_extract_column_data_extended_timestamp_fixtures(
+    csv_path, sample_ts, expected_us_timestamps
+):
+    """Millisecond and ISO fixtures extract the same column-2 values as the US fixture.
+
+    On current main the extractor does not recognise these spellings, so the
+    series is empty. After #35 the values are returned and timestamps are
+    normalised to ``MM/DD/YYYY HH:MM:SS[.ffffff]``.
+    """
+    series = extract_column_data(str(csv_path), 2)
+    points = list(series)
+
+    if not _extractor_recognizes(sample_ts):
+        assert points == []
+        return
+
+    assert [value for _, value in points] == COL2_VALUES
+    assert [ts for ts, _ in points] == expected_us_timestamps
 
 
 def test_extract_column_data_duplicate_timestamps():

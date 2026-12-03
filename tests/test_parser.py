@@ -58,11 +58,49 @@ def test_parse_csv_header_file_not_found():
 from tests.conftest import FIXTURES_DIR  # noqa: E402
 
 STANDARD_US_CSV = FIXTURES_DIR / "standard_us.csv"
+MILLISECOND_CSV = FIXTURES_DIR / "millisecond_timestamps.csv"
+ISO_CSV = FIXTURES_DIR / "iso_timestamps.csv"
+
+# Same header (hosts, VMDK counters, naa.* disks); only the timestamp spelling changes.
+TIMESTAMP_FORMAT_FIXTURES = {
+    "us": STANDARD_US_CSV,
+    "millisecond": MILLISECOND_CSV,
+    "iso": ISO_CSV,
+}
+
+EXPECTED_FIRST_TIMESTAMPS = {
+    "us": "11/01/2026 10:00:00",
+    "millisecond": "11/01/2026 10:00:00.123",
+    "iso": "2026-11-01T10:00:00",
+}
 
 
-def test_parse_csv_header_with_sample_data():
-    """Committed standard-US fixture parses into expected hosts, categories and counters."""
-    columns = parse_csv_header(str(STANDARD_US_CSV))
+def test_committed_fixtures_cover_required_timestamp_formats():
+    """US, millisecond and ISO fixtures are present and use the expected spellings."""
+    import csv
+
+    for label, path in TIMESTAMP_FORMAT_FIXTURES.items():
+        assert path.is_file(), f"missing committed fixture: {path}"
+        with path.open(newline="", encoding="utf-8-sig") as handle:
+            rows = list(csv.reader(handle))
+        assert len(rows) == 7, f"{path.name}: expected header + 6 data rows"
+        assert rows[1][0] == EXPECTED_FIRST_TIMESTAMPS[label], (
+            f"{path.name}: first timestamp was {rows[1][0]!r}"
+        )
+        # Every data row uses the same timestamp family as the first one.
+        for row in rows[1:]:
+            if label == "iso":
+                assert row[0].startswith("2026-11-01T"), row[0]
+            elif label == "millisecond":
+                assert row[0].startswith("11/01/2026 ") and "." in row[0], row[0]
+            else:
+                assert row[0].startswith("11/01/2026 ") and "." not in row[0], row[0]
+
+
+@pytest.mark.parametrize("label", ["us", "millisecond", "iso"])
+def test_parse_csv_header_with_sample_data(label):
+    """Committed timestamp-format fixtures parse into expected hosts, categories and counters."""
+    columns = parse_csv_header(str(TIMESTAMP_FORMAT_FIXTURES[label]))
 
     # The PDH-CSV timestamp column is skipped, so the first data column is index 1.
     assert [col.index for col in columns] == list(range(1, 9))
@@ -85,9 +123,11 @@ def test_parse_csv_header_with_sample_data():
     )
 
 
-def test_find_columns_by_pattern_with_sample_data():
-    """Pattern search on the committed fixture finds VMDK and naa.* columns."""
-    naa = find_columns_by_pattern(str(STANDARD_US_CSV), r"naa\.")
+@pytest.mark.parametrize("label", ["us", "millisecond", "iso"])
+def test_find_columns_by_pattern_with_sample_data(label):
+    """Pattern search on each committed timestamp fixture finds VMDK and naa.* columns."""
+    csv_path = str(TIMESTAMP_FORMAT_FIXTURES[label])
+    naa = find_columns_by_pattern(csv_path, r"naa\.")
     assert [col.index for col in naa] == [6, 7, 8]
     assert {col.counter for col in naa} == {
         "Average Driver MilliSec/Read",
@@ -95,13 +135,13 @@ def test_find_columns_by_pattern_with_sample_data():
     }
 
     vmdk0 = find_columns_by_pattern(
-        str(STANDARD_US_CSV), r"Virtual Disk\(VM0:scsi0:0\)"
+        csv_path, r"Virtual Disk\(VM0:scsi0:0\)"
     )
     assert len(vmdk0) == 3
     assert all("VM0:scsi0:0" in col.category for col in vmdk0)
 
     # Physical-disk "Average Driver MilliSec/Write" must not match this pattern.
-    writes = find_columns_by_pattern(str(STANDARD_US_CSV), r"Average MilliSec/Write")
+    writes = find_columns_by_pattern(csv_path, r"Average MilliSec/Write")
     assert len(writes) == 3
     assert all("Virtual Disk" in col.category for col in writes)
 

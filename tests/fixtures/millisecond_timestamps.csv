@@ -1,0 +1,7 @@
+"(PDH-CSV 4.0) (UTC)(0)","\\esx01.example.com\Virtual Disk(VM0:scsi0:0)\Average MilliSec/Read","\\esx01.example.com\Virtual Disk(VM0:scsi0:0)\Average MilliSec/Write","\\esx01.example.com\Virtual Disk(VM0:scsi0:0)\Commands/sec","\\esx01.example.com\Virtual Disk(VM0)\Average MilliSec/Write","\\esx01.example.com\Virtual Disk(VM1:scsi0:0)\Average MilliSec/Write","\\esx01.example.com\Physical Disk SCSI Device(naa.60050000)\Average Driver MilliSec/Read","\\esx01.example.com\Physical Disk SCSI Device(naa.60050000)\Average Driver MilliSec/Write","\\esx01.example.com\Physical Disk SCSI Device(naa.60050001)\Average Driver MilliSec/Read"
+"11/01/2026 10:00:00.123","1.00","2.00","3.00","4.00","5.00","6.00","7.00","8.00"
+"11/01/2026 10:00:02.123","1.25","2.25","3.25","4.25","5.25","6.25","7.25","8.25"
+"11/01/2026 10:00:04.123","1.50","2.50","3.50","4.50","5.50","6.50","7.50","8.50"
+"11/01/2026 10:00:06.123","1.75","2.75","3.75","4.75","5.75","6.75","7.75","8.75"
+"11/01/2026 10:00:08.123","2.00","3.00","4.00","5.00","6.00","7.00","8.00","9.00"
+"11/01/2026 10:00:10.123","2.25","3.25","4.25","5.25","6.25","7.25","8.25","9.25"
