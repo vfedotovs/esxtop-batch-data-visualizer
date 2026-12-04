@@ -35,7 +35,7 @@ The easiest way to use this tool is via the Docker web interface.
 
 ```sh
 docker run -p 127.0.0.1:5000:5000 --memory 2g --pids-limit 256 \
-  vfedotovsdocker/esxtop-analyzer:2026.8.16
+  vfedotovsdocker/esxtop-analyzer:2026.12.4
 ```
 
 Published on Docker Hub as
@@ -45,7 +45,7 @@ architecture automatically.
 
 ```sh
 # Pin a version for reproducibility
-docker pull vfedotovsdocker/esxtop-analyzer:2026.8.16
+docker pull vfedotovsdocker/esxtop-analyzer:2026.12.4
 
 # Or track the newest build
 docker pull vfedotovsdocker/esxtop-analyzer:latest
@@ -56,7 +56,7 @@ To keep analysis output across container restarts, mount a volume:
 ```sh
 docker run -p 127.0.0.1:5000:5000 --memory 2g --pids-limit 256 \
   -v esxtop_output:/tmp/esxtop_output \
-  vfedotovsdocker/esxtop-analyzer:2026.8.16
+  vfedotovsdocker/esxtop-analyzer:2026.12.4
 ```
 
 #### Option 2: build from source
