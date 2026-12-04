@@ -6,6 +6,7 @@ in PDH-CSV format esxtop batch exports.
 """
 
 import re
+import sys
 from array import array
 from collections import OrderedDict
 from datetime import datetime
@@ -444,6 +445,14 @@ def extract_multiple_columns(
     if scanner.samples == 0:
         first = None if scanner.first_data_cell is None else [scanner.first_data_cell]
         raise _no_samples_error(filename, first)
+
+    if scanner.short_rows and scanner.header:
+        print(
+            f"Warning: {scanner.short_rows} data row(s) in '{filename}' are shorter "
+            f"than the header ({len(scanner.header)} columns); missing cells were "
+            f"recorded as missing values.",
+            file=sys.stderr,
+        )
 
     return {idx: TimeSeriesData(table, j) for j, idx in enumerate(wanted)}
 
