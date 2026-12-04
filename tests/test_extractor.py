@@ -60,10 +60,144 @@ def test_extract_column_data_file_not_found():
         extract_column_data("nonexistent_file.csv", 0)
 
 
-# TODO: Add tests with actual sample CSV data
-# - test_extract_column_data_with_sample_csv()
-# - test_save_time_series_to_file()
-# - test_extract_and_save_integration()
+from tests.support.fixture_csvs import FIXTURES_DIR  # noqa: E402
+
+STANDARD_US_CSV = FIXTURES_DIR / "standard_us.csv"
+SHORT_ROWS_CSV = FIXTURES_DIR / "short_rows.csv"
+DUPLICATE_TS_CSV = FIXTURES_DIR / "duplicate_timestamps.csv"
+MILLISECOND_CSV = FIXTURES_DIR / "millisecond_timestamps.csv"
+ISO_CSV = FIXTURES_DIR / "iso_timestamps.csv"
+
+# Column 2 values are identical across the US / millisecond / ISO fixtures.
+COL2_VALUES = [2.00, 2.25, 2.50, 2.75, 3.00, 3.25]
+
+
+def test_extract_column_data_with_sample_csv():
+    """Extractor reads standard US timestamps and values from the committed fixture."""
+    # Column 2 is Virtual Disk(VM0:scsi0:0)\Average MilliSec/Write
+    series = extract_column_data(str(STANDARD_US_CSV), 2)
+    points = list(series)
+
+    assert len(series) == 6
+    assert [ts for ts, _ in points] == [
+        "11/01/2026 10:00:00",
+        "11/01/2026 10:00:02",
+        "11/01/2026 10:00:04",
+        "11/01/2026 10:00:06",
+        "11/01/2026 10:00:08",
+        "11/01/2026 10:00:10",
+    ]
+    assert [value for _, value in points] == [2.00, 2.25, 2.50, 2.75, 3.00, 3.25]
+
+
+def test_extract_column_data_short_rows():
+    """Rows shorter than the header yield None for missing cells (current behaviour)."""
+    # Column 5 is present on complete rows and missing on the short ones.
+    series = extract_column_data(str(SHORT_ROWS_CSV), 5)
+    points = list(series)
+
+    assert [ts for ts, _ in points] == [
+        "11/01/2026 10:00:00",
+        "11/01/2026 10:00:02",
+        "11/01/2026 10:00:04",
+        "11/01/2026 10:00:06",
+    ]
+    assert [value for _, value in points] == [5.00, None, 5.50, None]
+
+    # A column that is present even on the short (but not empty) row.
+    present = list(extract_column_data(str(SHORT_ROWS_CSV), 1))
+    assert [value for _, value in present] == [1.00, 1.50, 1.50, None]
+
+
+@pytest.mark.parametrize(
+    "csv_path, expected_us_timestamps",
+    [
+        (
+            MILLISECOND_CSV,
+            [
+                "11/01/2026 10:00:00.123000",
+                "11/01/2026 10:00:02.123000",
+                "11/01/2026 10:00:04.123000",
+                "11/01/2026 10:00:06.123000",
+                "11/01/2026 10:00:08.123000",
+                "11/01/2026 10:00:10.123000",
+            ],
+        ),
+        (
+            ISO_CSV,
+            [
+                "11/01/2026 10:00:00",
+                "11/01/2026 10:00:02",
+                "11/01/2026 10:00:04",
+                "11/01/2026 10:00:06",
+                "11/01/2026 10:00:08",
+                "11/01/2026 10:00:10",
+            ],
+        ),
+    ],
+    ids=["millisecond", "iso"],
+)
+def test_extract_column_data_extended_timestamp_fixtures(
+    csv_path, expected_us_timestamps
+):
+    """Millisecond and ISO fixtures extract the same column-2 values as the US fixture.
+
+    Timestamps are normalised to ``MM/DD/YYYY HH:MM:SS[.ffffff]``.
+    """
+    series = extract_column_data(str(csv_path), 2)
+    points = list(series)
+
+    assert [value for _, value in points] == COL2_VALUES
+    assert [ts for ts, _ in points] == expected_us_timestamps
+
+
+def test_extract_column_data_duplicate_timestamps():
+    """Duplicate timestamps overwrite earlier values (OrderedDict, last write wins)."""
+    series = extract_column_data(str(DUPLICATE_TS_CSV), 1)
+    points = list(series)
+
+    assert len(series) == 3
+    assert points == [
+        ("11/01/2026 10:00:00", 9.00),
+        ("11/01/2026 10:00:02", 2.00),
+        ("11/01/2026 10:00:04", 3.00),
+    ]
+
+
+def test_save_time_series_to_file(tmp_path):
+    """save_time_series writes 'timestamp: value' lines and NaN for missing samples."""
+    ts = TimeSeriesData()
+    ts.add_point("11/01/2026 10:00:00", 2.5)
+    ts.add_point("11/01/2026 10:00:02", None)
+    ts.add_point("11/01/2026 10:00:04", 3.0)
+
+    output = tmp_path / "sample.data"
+    save_time_series(ts, str(output))
+
+    assert output.read_text(encoding="utf-8") == (
+        "11/01/2026 10:00:00: 2.5\n"
+        "11/01/2026 10:00:02: NaN\n"
+        "11/01/2026 10:00:04: 3.0\n"
+    )
+
+
+def test_extract_and_save_integration(tmp_path):
+    """extract_and_save writes a .data (and optional .meta) file from a fixture CSV."""
+    output = tmp_path / "col_2.data"
+    title = "VM0:scsi0:0 - Average MilliSec/Write"
+    written = extract_and_save(
+        str(STANDARD_US_CSV),
+        2,
+        output_file=str(output),
+        column_title=title,
+    )
+
+    assert written == str(output)
+    lines = output.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "11/01/2026 10:00:00: 2.0"
+    assert lines[-1] == "11/01/2026 10:00:10: 3.25"
+    assert len(lines) == 6
+    assert (tmp_path / "col_2.meta").read_text(encoding="utf-8") == title
 
 
 # ---------------------------------------------------------------------------

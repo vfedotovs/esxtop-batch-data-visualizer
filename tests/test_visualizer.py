@@ -280,3 +280,62 @@ def test_visualize_from_quickstart_fixture(tmp_path):
     ax = _axes(fig)
     assert ax.get_xlabel() == "Timestamp"
     assert "Average MilliSec/Write (ms)" == ax.get_ylabel()
+
+
+# --- Round trip from the committed timestamp-format fixtures -----------------
+# Fixture CSV -> extractor .data file -> load_data_file -> PNG. The sample-data,
+# scaling, empty-series and PNG-output cases are covered above.
+
+import matplotlib.pyplot as plt  # noqa: E402
+
+from esxtop_visualizer.extractor import extract_and_save  # noqa: E402
+from tests.support.fixture_csvs import FIXTURES_DIR  # noqa: E402
+
+ROUND_TRIP_FIXTURES = {
+    "us": FIXTURES_DIR / "standard_us.csv",
+    "millisecond": FIXTURES_DIR / "millisecond_timestamps.csv",
+    "iso": FIXTURES_DIR / "iso_timestamps.csv",
+}
+
+COL2_VALUES = [2.00, 2.25, 2.50, 2.75, 3.00, 3.25]
+
+
+def _extracted_data_file(tmp_path, csv_path, column_index=2):
+    """Extract a committed fixture column to a .data file in tmp_path."""
+    output = tmp_path / f"col_{column_index}.data"
+    extract_and_save(
+        str(csv_path),
+        column_index,
+        output_file=str(output),
+        column_title="VM0:scsi0:0 - Average MilliSec/Write",
+    )
+    return output
+
+
+@pytest.mark.parametrize("label", ["us", "millisecond", "iso"])
+def test_plot_time_series_round_trip_timestamp_fixtures(tmp_path, label):
+    """Round-trip each committed timestamp fixture: CSV -> .data -> PNG."""
+    data_file = _extracted_data_file(tmp_path, ROUND_TRIP_FIXTURES[label])
+    timestamps, values = load_data_file(str(data_file))
+    png = tmp_path / f"esxtop_col_2_{label}.png"
+
+    try:
+        plot_time_series(
+            timestamps,
+            values,
+            title=generate_title(str(data_file)),
+            output_file=str(png),
+            show=False,
+        )
+    finally:
+        plt.close("all")
+
+    micro = 123000 if label == "millisecond" else 0
+    assert values == COL2_VALUES
+    assert len(timestamps) == 6
+    assert timestamps[0] == datetime(2026, 11, 1, 10, 0, 0, micro)
+    assert timestamps[-1] == datetime(2026, 11, 1, 10, 0, 10, micro)
+    assert png.stat().st_size > 0
+    assert png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    # The companion .meta title wins over the filename.
+    assert generate_title(str(data_file)) == "VM0:scsi0:0 - Average MilliSec/Write"

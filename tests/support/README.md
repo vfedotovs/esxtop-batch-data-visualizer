@@ -9,6 +9,7 @@ adding a new module here** -- no shared file to edit.
 | Module | Contents |
 | --- | --- |
 | `common.py` | repo paths, `HOST`, script locations |
+| `fixture_csvs.py` | `FIXTURES_DIR`, the committed regression CSVs in `tests/fixtures` |
 | `csv_builders.py` | `write_csv`, `make_header`, `vmdk_column_tails`, `multi_vm_csv` |
 | `discovery.py` | VMDK category discovery helpers |
 | `describe_report.py` | `run_describe` fixture for the container report |

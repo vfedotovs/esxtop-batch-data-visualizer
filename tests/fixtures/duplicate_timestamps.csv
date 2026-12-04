@@ -1,0 +1,5 @@
+"(PDH-CSV 4.0) (UTC)(0)","\\esx01.example.com\Virtual Disk(VM0:scsi0:0)\Average MilliSec/Write","\\esx01.example.com\Physical Disk SCSI Device(naa.60050000)\Average Driver MilliSec/Read"
+"11/01/2026 10:00:00","1.00","10.00"
+"11/01/2026 10:00:02","2.00","20.00"
+"11/01/2026 10:00:00","9.00","90.00"
+"11/01/2026 10:00:04","3.00","30.00"

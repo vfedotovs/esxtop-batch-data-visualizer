@@ -55,10 +55,113 @@ def test_parse_csv_header_file_not_found():
         parse_csv_header("nonexistent_file.csv")
 
 
-# TODO: Add tests with actual sample CSV data
-# - test_parse_csv_header_with_sample_data()
-# - test_find_columns_by_pattern_with_sample_data()
-# - test_print_column_info_output()
+from tests.support.fixture_csvs import FIXTURES_DIR  # noqa: E402
+
+STANDARD_US_CSV = FIXTURES_DIR / "standard_us.csv"
+MILLISECOND_CSV = FIXTURES_DIR / "millisecond_timestamps.csv"
+ISO_CSV = FIXTURES_DIR / "iso_timestamps.csv"
+
+# Same header (hosts, VMDK counters, naa.* disks); only the timestamp spelling changes.
+TIMESTAMP_FORMAT_FIXTURES = {
+    "us": STANDARD_US_CSV,
+    "millisecond": MILLISECOND_CSV,
+    "iso": ISO_CSV,
+}
+
+EXPECTED_FIRST_TIMESTAMPS = {
+    "us": "11/01/2026 10:00:00",
+    "millisecond": "11/01/2026 10:00:00.123",
+    "iso": "2026-11-01T10:00:00",
+}
+
+
+def test_committed_fixtures_cover_required_timestamp_formats():
+    """US, millisecond and ISO fixtures are present and use the expected spellings."""
+    import csv
+
+    for label, path in TIMESTAMP_FORMAT_FIXTURES.items():
+        assert path.is_file(), f"missing committed fixture: {path}"
+        with path.open(newline="", encoding="utf-8-sig") as handle:
+            rows = list(csv.reader(handle))
+        assert len(rows) == 7, f"{path.name}: expected header + 6 data rows"
+        assert rows[1][0] == EXPECTED_FIRST_TIMESTAMPS[label], (
+            f"{path.name}: first timestamp was {rows[1][0]!r}"
+        )
+        # Every data row uses the same timestamp family as the first one.
+        for row in rows[1:]:
+            if label == "iso":
+                assert row[0].startswith("2026-11-01T"), row[0]
+            elif label == "millisecond":
+                assert row[0].startswith("11/01/2026 ") and "." in row[0], row[0]
+            else:
+                assert row[0].startswith("11/01/2026 ") and "." not in row[0], row[0]
+
+
+@pytest.mark.parametrize("label", ["us", "millisecond", "iso"])
+def test_parse_csv_header_with_sample_data(label):
+    """Committed timestamp-format fixtures parse into expected hosts, categories and counters."""
+    columns = parse_csv_header(str(TIMESTAMP_FORMAT_FIXTURES[label]))
+
+    # The PDH-CSV timestamp column is skipped, so the first data column is index 1.
+    assert [col.index for col in columns] == list(range(1, 9))
+    assert all(col.host == "esx01.example.com" for col in columns)
+
+    vmdk = [col for col in columns if "Virtual Disk" in col.category]
+    naa = [col for col in columns if "naa." in col.original]
+    assert len(vmdk) == 5
+    assert len(naa) == 3
+    assert all("Physical Disk SCSI Device(naa." in col.category for col in naa)
+
+    write_latency = next(
+        col for col in columns
+        if col.category == "Virtual Disk(VM0:scsi0:0)"
+        and col.counter == "Average MilliSec/Write"
+    )
+    assert write_latency.index == 2
+    assert write_latency.get_friendly_name() == (
+        "VM0:scsi0:0 - Average MilliSec/Write"
+    )
+
+
+@pytest.mark.parametrize("label", ["us", "millisecond", "iso"])
+def test_find_columns_by_pattern_with_sample_data(label):
+    """Pattern search on each committed timestamp fixture finds VMDK and naa.* columns."""
+    csv_path = str(TIMESTAMP_FORMAT_FIXTURES[label])
+    naa = find_columns_by_pattern(csv_path, r"naa\.")
+    assert [col.index for col in naa] == [6, 7, 8]
+    assert {col.counter for col in naa} == {
+        "Average Driver MilliSec/Read",
+        "Average Driver MilliSec/Write",
+    }
+
+    vmdk0 = find_columns_by_pattern(
+        csv_path, r"Virtual Disk\(VM0:scsi0:0\)"
+    )
+    assert len(vmdk0) == 3
+    assert all("VM0:scsi0:0" in col.category for col in vmdk0)
+
+    # Physical-disk "Average Driver MilliSec/Write" must not match this pattern.
+    writes = find_columns_by_pattern(csv_path, r"Average MilliSec/Write")
+    assert len(writes) == 3
+    assert all("Virtual Disk" in col.category for col in writes)
+
+
+def test_print_column_info_output(capsys):
+    """Compact and verbose print_column_info match the current format."""
+    columns = parse_csv_header(str(STANDARD_US_CSV))
+    column = columns[0]
+
+    print_column_info(column, verbose=False)
+    compact = capsys.readouterr().out
+    assert compact == f"Column {column.index} RAW {column.original}\n"
+
+    print_column_info(column, verbose=True)
+    verbose = capsys.readouterr().out
+    assert f"Column {column.index}:" in verbose
+    assert f"  Host:     {column.host}" in verbose
+    assert f"  Category: {column.category}" in verbose
+    assert f"  Counter:  {column.counter}" in verbose
+    assert f"  Raw:      {column.original}" in verbose
 
 
 # ===========================================================================

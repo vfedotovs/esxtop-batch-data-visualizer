@@ -43,3 +43,7 @@ htmlcov/
 .venv/
 venv/
 env/
+
+# Committed regression fixtures (override the catch-all *.csv above)
+!tests/fixtures/
+!tests/fixtures/*.csv
