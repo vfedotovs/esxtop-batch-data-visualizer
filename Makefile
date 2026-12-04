@@ -11,6 +11,15 @@ COL_ID ?= 51446
 SEARCH_PATTERN ?= scsi.*Write
 DATA_FILE = $(basename $(CSV_FILE))_col_$(COL_ID).data
 SCALE ?= 1.0
+# Chart polish (issue #46 / D16). FORMAT is png or svg; size is inches.
+FORMAT ?= png
+WIDTH ?= 12
+HEIGHT ?= 6
+# Optional override: SIZE=12x6 is passed as --size instead of WIDTH/HEIGHT.
+SIZE ?=
+OUTPUT ?= esxtop_col_$(COL_ID).$(FORMAT)
+# 1 (default) draws min/max/avg reference lines; 0 disables them.
+REFLINES ?= 1
 # Per-run output directory of describe / describe-pdisk. Empty means a fresh
 # <capture>_report_<time> directory in the current directory.
 RUN_DIR ?=
@@ -34,8 +43,11 @@ help:
 	@echo "  make find-column CSV_FILE=<file> SEARCH_PATTERN=<pattern>"
 	@echo "                                              - Find column index by pattern"
 	@echo "  make extract CSV_FILE=<file> COL_ID=<id>   - Extract time series data"
-	@echo "  make plot DATA_FILE=<file> [SCALE=<n>]     - Plot time series data (interactive)"
-	@echo "  make plot-save DATA_FILE=<file> [SCALE=<n>] - Save chart to PNG file"
+	@echo "  make plot DATA_FILE=<file> [SCALE=<n>] [WIDTH=<n> HEIGHT=<n>|SIZE=WxH]"
+	@echo "                                              - Plot time series data (interactive)"
+	@echo "  make plot-save DATA_FILE=<file> [SCALE=<n>] [FORMAT=png|svg] [OUTPUT=<file>]"
+	@echo "                   [WIDTH=<n> HEIGHT=<n>|SIZE=WxH] [REFLINES=0]"
+	@echo "                                              - Save chart (PNG by default, SVG with FORMAT=svg)"
 	@echo "  make all CSV_FILE=<file> COL_ID=<id>       - Run extract and plot"
 	@echo "  make clean                                 - Remove generated files"
 	@echo "  make clean-venv                            - Remove virtual environment"
@@ -46,6 +58,7 @@ help:
 	@echo "  2. make find-column CSV_FILE=esxtop_batch_data.csv SEARCH_PATTERN='scsi.*Write'"
 	@echo "  3. make extract CSV_FILE=esxtop_batch_data.csv COL_ID=51446"
 	@echo "  4. make plot DATA_FILE=esxtop_batch_data_col_51446.data"
+	@echo "  5. make plot-save DATA_FILE=esxtop_batch_data_col_51446.data FORMAT=svg SIZE=12x6"
 	@echo "  Or simply: make all CSV_FILE=esxtop_batch_data.csv COL_ID=51446"
 	@echo ""
 	@echo "Current settings:"
@@ -56,6 +69,10 @@ help:
 	@echo "  SEARCH_PATTERN=$(SEARCH_PATTERN)"
 	@echo "  DATA_FILE=$(DATA_FILE)"
 	@echo "  RUN_DIR=$(RUN_DIR)"
+	@echo "  FORMAT=$(FORMAT)"
+	@echo "  OUTPUT=$(OUTPUT)"
+	@echo "  WIDTH=$(WIDTH) HEIGHT=$(HEIGHT) SIZE=$(SIZE)"
+	@echo "  REFLINES=$(REFLINES)"
 
 # Set up virtual environment using uv
 venv:
@@ -117,15 +134,27 @@ extract: venv
 	$(PYTHON) scripts/extract_column.py $(CSV_FILE) $(COL_ID) $(DATA_FILE)
 	@echo "Data saved to $(DATA_FILE)"
 
+# Flags shared by plot / plot-save. SIZE, when set, overrides WIDTH/HEIGHT.
+ifneq ($(SIZE),)
+PLOT_SIZE_OPTS = --size $(SIZE)
+else
+PLOT_SIZE_OPTS = --width $(WIDTH) --height $(HEIGHT)
+endif
+ifeq ($(REFLINES),0)
+PLOT_REF_OPTS = --no-reference-lines
+else
+PLOT_REF_OPTS =
+endif
+
 # Step 5: Plot the time series data (interactive)
 plot: venv
 	@echo "Plotting time series data from $(DATA_FILE)..."
-	$(PYTHON) scripts/visualize_data.py $(DATA_FILE) --scale $(SCALE)
+	$(PYTHON) scripts/visualize_data.py $(DATA_FILE) --scale $(SCALE) $(PLOT_SIZE_OPTS) $(PLOT_REF_OPTS)
 
-# Step 5 (alt): Save chart to PNG file
+# Step 5 (alt): Save chart to PNG or SVG
 plot-save: venv
-	@echo "Saving chart from $(DATA_FILE) to PNG..."
-	$(PYTHON) scripts/visualize_data.py $(DATA_FILE) --scale $(SCALE) --output esxtop_col_$(COL_ID).png --no-show
+	@echo "Saving chart from $(DATA_FILE) to $(OUTPUT) ($(FORMAT))..."
+	$(PYTHON) scripts/visualize_data.py $(DATA_FILE) --scale $(SCALE) --output $(OUTPUT) --format $(FORMAT) --no-show $(PLOT_SIZE_OPTS) $(PLOT_REF_OPTS)
 
 # Run extract and plot together
 all: extract plot
@@ -135,6 +164,7 @@ clean:
 	@echo "Cleaning up generated files..."
 	@find . -maxdepth 1 -name "*.data" -type f -exec rm -v {} \;
 	@find . -maxdepth 1 -name "*_col_*.png" -type f -exec rm -v {} \;
+	@find . -maxdepth 1 -name "*_col_*.svg" -type f -exec rm -v {} \;
 	@echo "Cleanup complete!"
 
 # Remove virtual environment
