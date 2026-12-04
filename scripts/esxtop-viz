@@ -1,0 +1,13 @@
+#!/bin/bash
+# Run the esxtop-viz CLI (src/esxtop_visualizer/cli.py) from a checkout,
+# preferring the active venv, then the repo .venv (`make venv`), then python3.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+python=python3
+if [[ -n "${VIRTUAL_ENV:-}" && -x "$VIRTUAL_ENV/bin/python3" ]]; then
+  python="$VIRTUAL_ENV/bin/python3"
+elif [[ -x "$root/.venv/bin/python3" ]]; then
+  python="$root/.venv/bin/python3"
+fi
+export PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}"
+exec "$python" -m esxtop_visualizer "$@"

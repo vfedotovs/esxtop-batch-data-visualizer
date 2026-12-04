@@ -1,6 +1,8 @@
 
 # Ignore all .csv files including hidden ones
 *.csv
+# Committed test fixtures
+!tests/fixtures/*.csv
 
 
 # Ignore all .png files
@@ -18,6 +20,13 @@ vdisk_avg_ms_read__all_col_ids
 pdisk_avg_driver_ms_read__all_col_ids
 pdisk_avg_driver_ms_write__all_col_ids
 *_col_ids
+
+# Per-run output directories of the describe scripts
+*_report_*/
+
+# Scratch files written by the agentic-dev pipeline (Stage 2/3). Never commit
+# them, and never count them as app changes in the Stage 2 scope check.
+.agent/
 
 # Python packaging
 *.egg-info/

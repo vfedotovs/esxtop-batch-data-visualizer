@@ -247,7 +247,7 @@ def print_column_info(column: ColumnMetadata, verbose: bool = False) -> None:
         print(f"  Raw:      {column.original}")
         print()
     else:
-        print(f"Column {column.index} RAW {column.original}' ")
+        print(f"Column {column.index} RAW {column.original}")
 
 
 # Field separator for the machine-readable category listing. A tab cannot occur

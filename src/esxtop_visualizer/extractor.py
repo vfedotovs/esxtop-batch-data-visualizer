@@ -5,13 +5,17 @@ This module extracts time series performance data from specific columns
 in PDH-CSV format esxtop batch exports.
 """
 
-import csv
 import re
+import sys
+from array import array
 from collections import OrderedDict
 from datetime import datetime
 from typing import (
-    Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple, Union,
+    Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, TextIO, Tuple,
+    Union,
 )
+
+from .reader import ColumnScanner, Progress, SampleTable, progress_enabled
 
 # Timestamp formats esxtop batch exports are seen in (see parse_timestamp()).
 # US format, optional fractional seconds:   10/03/2025 12:00:00[.123]
@@ -99,15 +103,26 @@ class TimeSeriesData:
     in the ``MM/DD/YYYY HH:MM:SS[.ffffff]`` form :func:`format_timestamp`
     writes.
 
+    Storage is numeric (backlog D9): one column of a
+    :class:`~esxtop_visualizer.reader.SampleTable`, i.e. 8-byte doubles over a
+    timeline shared by every column of one extraction -- not a dict entry and a
+    boxed float per sample. Missing samples read back as ``None``.
+
     Attributes:
-        data: Ordered dictionary mapping datetimes to values
+        data: Ordered mapping of datetimes to values (built on access)
         duplicates: Number of points added whose timestamp was already present
             (the later value replaces the earlier one)
     """
 
-    def __init__(self):
-        self.data: Dict[datetime, Optional[float]] = OrderedDict()
-        self.duplicates = 0
+    __slots__ = ("_table", "_column")
+
+    def __init__(self, table: Optional[SampleTable] = None, column: int = 0):
+        self._table = table if table is not None else SampleTable(1)
+        self._column = column
+
+    @property
+    def duplicates(self) -> int:
+        return self._table.duplicates
 
     def add_point(self, timestamp: Union[str, datetime],
                   value: Optional[float]) -> None:
@@ -116,7 +131,8 @@ class TimeSeriesData:
         Args:
             timestamp: A datetime, or a timestamp string in any format
                 :func:`parse_timestamp` accepts
-            value: Numeric value or None for missing data
+            value: Numeric value or None for missing data (a non-number,
+                including a bool, is stored as missing)
 
         Raises:
             ValueError: If ``timestamp`` is a string that is not a timestamp
@@ -126,17 +142,51 @@ class TimeSeriesData:
             if parsed is None:
                 raise ValueError(f"Unrecognised timestamp: {timestamp!r}")
             timestamp = parsed
-        if timestamp in self.data:
-            self.duplicates += 1
-        self.data[timestamp] = value
+        if self._table.width != 1:
+            self._detach()
+        self._table.add_values(timestamp, (value,))
+
+    def _detach(self) -> None:
+        """Copy this column out of a shared table before modifying it."""
+        own = SampleTable(1)
+        for moment, value in zip(self._table.timeline, self._values_or_none()):
+            own.add_values(moment, (value,))
+        own.duplicates = self._table.duplicates
+        self._table, self._column = own, 0
+
+    def timestamps(self) -> List[datetime]:
+        """The timeline, in order (shared; do not modify)."""
+        return self._table.timeline
+
+    def values(self) -> array:
+        """Samples as an ``array('d')`` in timeline order, NaN where missing."""
+        return self._table.column_values(self._column)
+
+    def _values_or_none(self) -> List[Optional[float]]:
+        values = self.values().tolist()
+        missing = self._table.column_missing(self._column)
+        if missing is not None and any(missing):
+            for pos, flag in enumerate(missing):
+                if flag:
+                    values[pos] = None
+        return values
+
+    def numeric_values(self) -> List[float]:
+        """The present, non-NaN samples in order (see :func:`numeric_samples`)."""
+        # A missing sample is stored as NaN, so dropping NaNs drops both.
+        return [v for v in self.values().tolist() if v == v]
+
+    @property
+    def data(self) -> "OrderedDict[datetime, Optional[float]]":
+        return OrderedDict(zip(self._table.timeline, self._values_or_none()))
 
     def __len__(self) -> int:
         """Return number of data points."""
-        return len(self.data)
+        return len(self._table)
 
     def __iter__(self) -> Iterator[Tuple[str, Optional[float]]]:
         """Iterate over (timestamp text, value) pairs."""
-        for moment, value in self.data.items():
+        for moment, value in zip(self._table.timeline, self._values_or_none()):
             yield format_timestamp(moment), value
 
     def __repr__(self) -> str:
@@ -159,6 +209,9 @@ def numeric_samples(series: Iterable[Any]) -> List[float]:
     that :func:`extract_multiple_columns` yields for a blank or non-numeric
     cell -- are dropped rather than read as zero, as are NaNs and booleans.
     """
+    if isinstance(series, TimeSeriesData):
+        return series.numeric_values()
+
     values: List[float] = []
 
     for item in series:
@@ -194,15 +247,6 @@ def series_stats(series: Iterable[Any]) -> Optional[SeriesStats]:
         return None
 
     return SeriesStats(min(values), max(values), sum(values) / len(values))
-
-
-def _find_timestamp(row: List[str]) -> Optional[datetime]:
-    """Return the first timestamp in ``row``, or None if it has none."""
-    for cell in row:
-        moment = parse_timestamp(cell)
-        if moment is not None:
-            return moment
-    return None
 
 
 def _check_columns(header: List[str], column_indices: Iterable[int]) -> None:
@@ -344,16 +388,23 @@ def extract_and_save(
 
 def extract_multiple_columns(
     filename: str,
-    column_indices: List[int]
+    column_indices: List[int],
+    progress: Union[None, bool, TextIO] = None,
 ) -> Dict[int, TimeSeriesData]:
     """Extract time series data from multiple CSV columns in a single pass.
 
     This is much more efficient than calling extract_column_data multiple times
-    for large files, as it only reads the CSV file once.
+    for large files, as it only reads the CSV file once. The file is streamed
+    line by line and only the requested columns are parsed (see
+    :mod:`esxtop_visualizer.reader`), so memory grows with the samples asked
+    for, not with the file.
 
     Args:
         filename: Path to CSV file
         column_indices: List of zero-based column indices to extract
+        progress: Stream for the progress line shown once a load runs past
+            ``$ESXTOP_PROGRESS_AFTER`` seconds (default 2); ``None`` = stderr
+            unless ``ESXTOP_PROGRESS=0``; ``False`` = never
 
     Returns:
         Dictionary mapping column index to TimeSeriesData object
@@ -368,39 +419,22 @@ def extract_multiple_columns(
         >>> for col_idx, data in results.items():
         ...     print(f"Column {col_idx}: {len(data)} points")
     """
-    # Initialize TimeSeriesData for each column
-    time_series_map = {idx: TimeSeriesData() for idx in column_indices}
-    header: Optional[List[str]] = None
-    first_data_row: Optional[List[str]] = None
-    samples = 0
+    wanted = list(OrderedDict.fromkeys(column_indices))
+    table = SampleTable(len(wanted))
+    if progress is None:
+        progress = progress_enabled()
+    reporter = None
+    if progress:
+        reporter = Progress(filename, stream=progress if progress is not True else None)
+    scanner = ColumnScanner(
+        filename, wanted, parse_timestamp,
+        on_header=lambda header: _check_columns(header, wanted),
+        progress=reporter,
+    )
 
     try:
-        with open(filename, newline='', encoding='utf-8-sig') as csvfile:
-            reader = csv.reader(csvfile)
-
-            for row in reader:
-                if header is None:
-                    # The first row fixes the column count. It is still
-                    # scanned below, so a headerless file loses no sample.
-                    header = row
-                    _check_columns(header, column_indices)
-                elif first_data_row is None and row:
-                    first_data_row = row
-
-                # Look for timestamp in any column
-                timestamp = _find_timestamp(row)
-                if timestamp is None:
-                    continue
-
-                samples += 1
-                # Extract value from each target column
-                for col_idx in column_indices:
-                    try:
-                        value = float(row[col_idx])
-                        time_series_map[col_idx].add_point(timestamp, value)
-                    except (IndexError, ValueError):
-                        time_series_map[col_idx].add_point(timestamp, None)
-
+        for moment, cells in scanner:
+            table.add_row(moment, cells)
     except FileNotFoundError:
         raise FileNotFoundError(f"CSV file '{filename}' not found")
     except ColumnIndexError:
@@ -408,10 +442,19 @@ def extract_multiple_columns(
     except Exception as e:
         raise ValueError(f"Error extracting data: {e}")
 
-    if samples == 0:
-        raise _no_samples_error(filename, first_data_row)
+    if scanner.samples == 0:
+        first = None if scanner.first_data_cell is None else [scanner.first_data_cell]
+        raise _no_samples_error(filename, first)
 
-    return time_series_map
+    if scanner.short_rows and scanner.header:
+        print(
+            f"Warning: {scanner.short_rows} data row(s) in '{filename}' are shorter "
+            f"than the header ({len(scanner.header)} columns); missing cells were "
+            f"recorded as missing values.",
+            file=sys.stderr,
+        )
+
+    return {idx: TimeSeriesData(table, j) for j, idx in enumerate(wanted)}
 
 
 def save_extracted_columns(

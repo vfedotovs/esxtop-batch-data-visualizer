@@ -1,0 +1,33 @@
+name: Nightly large-capture budget
+
+# Not a PR check: generates a ~1 GB capture and asserts peak RSS stays under
+# the budgets in benchmarks/README.md (issue #62).
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rss-budget:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e '.[dev]'
+
+      - name: 1 GB capture, peak RSS under budget
+        env:
+          ESXTOP_NIGHTLY: '1'
+        run: pytest -m nightly -s -q tests/test_large_capture_rss.py

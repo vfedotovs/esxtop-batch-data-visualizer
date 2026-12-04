@@ -6,13 +6,19 @@ Provides a web interface to upload CSV files and run analysis.
 
 import ast
 import os
-import subprocess
+import sys
 import tempfile
 import shutil
 import time
 from pathlib import Path
 from flask import Flask, render_template, request, jsonify, send_file, redirect, url_for
 from werkzeug.utils import secure_filename
+
+# The container copies src/ next to app.py without installing the package.
+sys.path.insert(0, str(Path(__file__).parent / 'src'))
+
+from esxtop_visualizer.describe import plan_report_columns, run_report  # noqa: E402
+from esxtop_visualizer.load import CaptureLoad  # noqa: E402
 
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 500 * 1024 * 1024  # 500MB max upload
@@ -25,6 +31,19 @@ app.config['OUTPUT_RETENTION_HOURS'] = float(
 
 ALLOWED_EXTENSIONS = {'csv'}
 ALLOWED_ANALYSIS_TYPES = frozenset({'describe', 'describe-pdisk', 'both'})
+
+# The describe reports write their results into this directory inside each
+# upload's output directory, in the same <vm>/<vmdk>/<category>.txt layout the
+# CLI uses (src/esxtop_visualizer/report.py). No per-column files are written.
+RUN_DIR_NAME = 'report'
+RESULT_EXTENSIONS = ('.png', '.txt')
+
+# Reports run for each analysis_type, in order, with the heading shown above
+# each. 'both' runs every entry.
+ANALYSES = (
+    ('describe', 'VMDK ANALYSIS (Virtual Disk)'),
+    ('describe-pdisk', 'PHYSICAL DISK ANALYSIS'),
+)
 
 
 def read_version():
@@ -124,9 +143,24 @@ def prune_old_outputs():
             continue
 
 
+def list_result_files(output_dir, run_dir):
+    """Relative paths of the charts and text results under ``run_dir``, sorted."""
+    found = []
+    for root, _dirs, names in os.walk(run_dir):
+        for name in names:
+            if name.endswith(RESULT_EXTENSIONS):
+                found.append(os.path.relpath(os.path.join(root, name), output_dir))
+    return sorted(found)
+
+
 def run_analysis(csv_path, analysis_type, output_dir):
     """
-    Run esxtop analysis script and capture output.
+    Run the describe reports on an uploaded capture, in-process.
+
+    The reports are library calls (esxtop_visualizer.describe), not bash
+    subprocesses, and every file they write goes to ``<output_dir>/report`` by
+    explicit path: the process working directory is never changed, so
+    concurrent requests cannot write into each other's directories.
 
     Args:
         csv_path: Path to the uploaded CSV file
@@ -134,7 +168,8 @@ def run_analysis(csv_path, analysis_type, output_dir):
         output_dir: Directory for output files
 
     Returns:
-        dict with 'output' (text), 'success' (bool), 'files' (list of generated files)
+        dict with 'output' (text), 'success' (bool), 'files' (list of generated
+        files) and 'errors' (list of error messages)
     """
     results = {
         'output': '',
@@ -143,91 +178,34 @@ def run_analysis(csv_path, analysis_type, output_dir):
         'errors': []
     }
 
-    # Change to output directory for generated files
-    original_dir = os.getcwd()
-    os.chdir(output_dir)
+    run_dir = os.path.join(output_dir, RUN_DIR_NAME)
 
     try:
-        scripts_dir = Path(__file__).parent / 'scripts'
+        # One load for every report of this upload: 'both' parses the capture
+        # once, not once per report and category.
+        wanted = [r for r, _title in ANALYSES if analysis_type in (r, 'both')]
+        load = CaptureLoad(str(csv_path))
+        plan_report_columns(load, wanted)
+        for report, title in ANALYSES:
+            if analysis_type not in (report, 'both'):
+                continue
+            result = run_report(report, str(csv_path), run_dir, load=load)
+            results['output'] += f"\n{'='*60}\n{title}\n{'='*60}\n"
+            results['output'] += result.output
+            if not result.success:
+                results['errors'].append(result.error or f'Unknown error in {report}')
 
-        if analysis_type in ('describe', 'both'):
-            # Run describe analysis (non-interactive mode)
-            result = run_describe_script(csv_path, scripts_dir, 'describe_extop_web.sh')
-            results['output'] += f"\n{'='*60}\nVMDK ANALYSIS (Virtual Disk)\n{'='*60}\n"
-            results['output'] += result['output']
-            if not result['success']:
-                results['errors'].append(result.get('error', 'Unknown error in describe'))
-
-        if analysis_type in ('describe-pdisk', 'both'):
-            # Run physical disk analysis
-            result = run_describe_script(csv_path, scripts_dir, 'describe_physical_disk.sh')
-            results['output'] += f"\n{'='*60}\nPHYSICAL DISK ANALYSIS\n{'='*60}\n"
-            results['output'] += result['output']
-            if not result['success']:
-                results['errors'].append(result.get('error', 'Unknown error in describe-pdisk'))
-
-        # Collect generated files
-        for f in os.listdir(output_dir):
-            if f.endswith(('.png', '.data', '_col_ids')):
-                results['files'].append(f)
+        # Collect the run directory's results, as paths relative to the
+        # upload's output directory (what /download/<output_dir>/<path> takes).
+        results['files'] = list_result_files(output_dir, run_dir)
 
         results['success'] = len(results['errors']) == 0
 
     except Exception as e:
         results['success'] = False
         results['errors'].append(str(e))
-    finally:
-        os.chdir(original_dir)
 
     return results
-
-
-def run_describe_script(csv_path, scripts_dir, script_name):
-    """Run a describe script and capture output."""
-    script_path = scripts_dir / script_name
-
-    # For the web version, we need a non-interactive script
-    if script_name == 'describe_extop_web.sh':
-        # Use the web-specific script that skips interactive prompts
-        script_path = scripts_dir / 'describe_extop_web.sh'
-        if not script_path.exists():
-            script_path = scripts_dir / 'describe_extop.sh'
-
-    try:
-        # Run with 'yes' piped to handle any interactive prompts
-        process = subprocess.Popen(
-            ['bash', str(script_path), str(csv_path)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            stdin=subprocess.PIPE,
-            text=True,
-            env={**os.environ, 'TERM': 'dumb'}  # Disable color codes
-        )
-        stdout, stderr = process.communicate(input='y\n', timeout=300)  # 5 min timeout
-
-        # Strip ANSI color codes
-        import re
-        ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
-        stdout = ansi_escape.sub('', stdout)
-
-        return {
-            'output': stdout,
-            'success': process.returncode == 0,
-            'error': stderr if process.returncode != 0 else None
-        }
-    except subprocess.TimeoutExpired:
-        process.kill()
-        return {
-            'output': '',
-            'success': False,
-            'error': 'Analysis timed out after 5 minutes'
-        }
-    except Exception as e:
-        return {
-            'output': '',
-            'success': False,
-            'error': str(e)
-        }
 
 
 @app.route('/')
@@ -282,12 +260,16 @@ def upload_file():
     return jsonify(results)
 
 
-@app.route('/download/<output_dir>/<filename>')
+@app.route('/download/<output_dir>/<path:filename>')
 def download_file(output_dir, filename):
-    """Download a generated file."""
-    file_path = path_inside_root(app.config['OUTPUT_FOLDER'], output_dir, filename)
+    """Download a generated file; ``filename`` may be nested (``report/VM1/...``)."""
+    # Security: every path component is reduced to the characters secure_filename
+    # keeps, so neither "..", an absolute path nor a separator survives, and the
+    # resolved path must stay inside the output folder (symlinks included).
+    file_path = path_inside_root(
+        app.config['OUTPUT_FOLDER'], output_dir, *filename.split('/'))
     if file_path is None:
-        return jsonify({'error': 'Invalid path'}), 400
+        return jsonify({'error': 'File not found'}), 404
     if file_path.is_file():
         return send_file(file_path, as_attachment=True)
     return jsonify({'error': 'File not found'}), 404

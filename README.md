@@ -21,6 +21,10 @@ make plot DATA_FILE=esxtop_batch_data_col_51446.data SCALE=1.0
 
 # Or save to PNG
 make plot-save CSV_FILE=esxtop_batch_data.csv COL_ID=51446 SCALE=1.0
+
+# SVG, a custom size (inches), or hide the min/max/avg reference lines
+make plot-save DATA_FILE=esxtop_batch_data_col_51446.data FORMAT=svg SIZE=12x6
+make plot-save DATA_FILE=esxtop_batch_data_col_51446.data REFLINES=0
 ```
 
 ### Using Docker (Web Interface)
@@ -153,8 +157,35 @@ Override `IMAGE=` to run a published tag instead of a locally built one.
 
 2. **Describe collected batch data** from CSV file
    ```sh
-   ./scripts/describe_extop.sh esxtop_batch_data.csv
+   ./scripts/describe_extop.sh esxtop_batch_data.csv [run_dir]   # or: make describe [RUN_DIR=<dir>]
    ```
+   The script is a thin wrapper around the `esxtop-viz` CLI below; add
+   `--yes` (or set `ESXTOP_NONINTERACTIVE=1`) to skip the prompt before the
+   latency tables.
+
+   Results go into one per-run directory (the optional second argument, or
+   `$ESXTOP_RUN_DIR`, or a fresh `esxtop_batch_data_report_<time>/` in the
+   current directory, created on the first write) instead of two files per
+   column. A 34,000-column capture used to leave about 69,000 files; it now
+   leaves a few hundred:
+   ```
+   run_dir/
+   ├── index.md                           # summary: min/avg/max table and links
+   ├── index.txt                          # files in this run
+   ├── Average_MilliSec_Write.txt         # every instance, worst first (one per category)
+   ├── <vm>/<vmdk>/<category>.txt         # the worst instances of each category
+   ├── <vm>/<vmdk>/Average_MilliSec_{Read,Write}.png  # per-VMDK latency charts (`all`, #50)
+   ├── <vm>/rollup/<category>.txt         # a VM-level rollup instance
+   └── devices/<device>/<category>.txt    # physical disks (describe_physical_disk.sh)
+   ```
+   The per-category table always lists every column; the per-instance files are
+   written for the 20 highest-average instances of each category
+   (`ESXTOP_REPORT_TOP=<n>` or `--top <n>`, `0` for all). Path components are
+   sanitised (anything but letters, digits, `.`, `_` and `-` becomes `_`). The
+   web app and `make describe` / `make describe-pdisk RUN_DIR=<dir>` use the
+   same layout, and none of them write `col_*.data` / `col_*.meta` files.
+   Those are still what `extract_column.py`, `extract_columns_batch.py` and
+   `esxtop-viz chart` produce when you ask for a column explicitly.
 
 3. **List what the capture contains**, in a form other tools can consume
    ```sh
@@ -192,11 +223,157 @@ Override `IMAGE=` to run a published tag instead of a locally built one.
    # Interactive plot
    python3 scripts/visualize_data.py col_51446.data --scale 1.0
 
-   # Save to PNG
+   # Save to PNG (min/max/avg reference lines are drawn by default)
    python3 scripts/visualize_data.py col_51446.data --scale 1.0 -o output.png --no-show
+
+   # SVG, a custom size in inches, or no reference lines
+   python3 scripts/visualize_data.py col_51446.data -o output.svg --format svg --size 12x6 --no-show
+   python3 scripts/visualize_data.py col_51446.data -o output.png --no-reference-lines --no-show
    ```
 
+   The y-axis is labelled with the counter name and its unit (taken from the
+   companion `.meta` file, for example `Average MilliSec/Write (ms)`). The
+   x-axis stays on the CSV timestamp. `--format` is `png` or `svg` (default:
+   the suffix of `-o`, else png). `--size WIDTHxHEIGHT` or `--width`/`--height`
+   set the figure size in inches (default 12x6). The same flags are accepted by
+   `esxtop-viz chart` and by `make plot` / `make plot-save` as `FORMAT`,
+   `OUTPUT`, `SIZE` or `WIDTH`/`HEIGHT`, and `REFLINES=0`.
+
 ![Example of visualized data](visualisation_example.png)
+
+## Command Line (`esxtop-viz`)
+
+The describe reports, the web app and the Makefile targets all run one Python
+implementation (`esxtop_visualizer.describe`). Its CLI is installed as
+`esxtop-viz` by `pip install -e .`, and runs from a checkout as
+`./scripts/esxtop-viz` or `PYTHONPATH=src python3 -m esxtop_visualizer`:
+
+| Command | What it prints | Was |
+|---|---|---|
+| `esxtop-viz describe CAPTURE.csv [RUN_DIR] [--yes]` | Capture summary, VM and VMDK lists, write and read latency tables | `scripts/describe_extop.sh` |
+| `esxtop-viz stats CAPTURE.csv [RUN_DIR]` | MIN/AVG/MAX table for every VM VMDK counter in the header (the web report) | `scripts/describe_extop_web.sh` |
+| `esxtop-viz stats CAPTURE.csv [RUN_DIR] --scope pdisk` | Physical disk (`naa.*`, `eui.*`, `t10.*`) driver read/write latency, MIN/AVG/MAX (set `ESXTOP_PDISK_PREFIXES=naa.,eui.,mpx.` to change the device prefixes; NVMe namespaces appear as `eui.*`/`t10.NVMe*`, and a `Physical Disk NVMe Device` category is accepted too; `mpx.*` is excluded by default) | `scripts/describe_physical_disk.sh` |
+| `esxtop-viz list CAPTURE.csv [--pattern RE] [--categories]` | Header columns, or `vm<TAB>vmdk<TAB>counter` categories | `scripts/find_column_idx.py` |
+| `esxtop-viz chart CAPTURE.csv COLUMN [--scale S] [--format png|svg] [--size WxH]` | Extracts one column and saves `esxtop_col_N.png` (or `.svg`). Min/max/avg reference lines are on by default (`--no-reference-lines` to hide). | `extract` + `plot-save` |
+| `esxtop-viz category CAPTURE.csv NAME [-o DIR] [--lines N] [--format png|svg] [--size WxH]` | One run: `NAME.png` (or `.svg`) chart with a counter-and-unit y-axis (top `N` instances, default 10; no min/max/avg lines, since those would be 3 per instance and hide the data) **and** the MIN/AVG/MAX table, printed and saved as `NAME.txt`. Unknown `NAME` exits 2 with the closest names and writes nothing | `make category CATEGORY=...` |
+| `esxtop-viz devices CAPTURE.csv [RUN_DIR] [--top N] [--lines N] [--format png|svg] [--size WxH]` | Full text and chart coverage for physical disks (`naa.*`, `eui.*`, `t10.*`, NVMe; `$ESXTOP_PDISK_PREFIXES`): for every latency (`MilliSec`), IOPS (`Commands/sec`, `Reads/sec`, `Writes/sec`) and throughput (`MBytes Read/sec`, `MBytes Written/sec`) counter in the capture, `devices/<category>.txt` + `.png` for all devices and `devices/<device>/<category>.txt` + `.png` for the `--top` busiest. Other prefixes (`mpx.*`) are reported as skipped. `all` writes the same files | n/a |
+| `esxtop-viz iops CAPTURE.csv [RUN_DIR] [--top N] [--lines N]` | Only the VMDK IOPS family (`Commands/sec`, `Reads/sec`, `Writes/sec` and aliases): tables, charts and a missing-counter note. `all` covers it too | n/a |
+| `esxtop-viz all CAPTURE.csv [RUN_DIR] [--no-charts] [--lines N] [--format png|svg] [--size WxH]` | Full run: `stats` for VMs, then for physical disks, then a chart for every VM VMDK category (`make full-run`). See [Full run](#full-run-esxtop-viz-all) | web "both" |
+| `esxtop-viz html CAPTURE.csv [RUN_DIR] [--top N] [--lines N] [--html-points N] [--html-cdn] [--only ...] [--exclude ...]` | Only `report.html`, the interactive Plotly report (see [Interactive HTML report](#interactive-html-report)); refreshes `index.md` when the run directory has one | - |
+
+`describe`, `stats` and `all` write the per-run directory described above
+(`RUN_DIR`, else `$ESXTOP_RUN_DIR`, else `<capture>_report_<time>`; `--top N`
+or `$ESXTOP_REPORT_TOP` per-instance files per category). `chart` writes
+`col_N.data` and the chart (PNG by default, SVG with `--format svg`) into
+`--output-dir DIR` (default: the current directory). `--size WxH` or
+`--width`/`--height` set the figure size in inches (default 12x6). Min, max
+and average are drawn as annotated reference lines unless
+`--no-reference-lines` is given. `category` writes `<category>.<fmt>` and
+`<category>.txt` into `--output-dir DIR` (default: the current directory),
+honouring `--format` and `--size`/`--width`/`--height` too. The three `scripts/describe_*.sh` scripts
+remain as one-line wrappers so existing commands and Makefile targets keep
+working; the original bash is kept for reference, and for the parity tests,
+in `legacy/bash/`.
+
+### Full run (`esxtop-viz all`)
+
+`esxtop-viz all CAPTURE.csv [RUN_DIR]` (or `make full-run CSV_FILE=... [RUN_DIR=...]`)
+writes the MIN/AVG/MAX text for every VM VMDK category and a chart for it, into
+one per-run directory:
+
+    <run_dir>/<category>.txt / .png                  all instances (chart: top --lines, default 10)
+    <run_dir>/<vm>/<vmdk>/<category>.txt / .png      one instance (the --top highest averages)
+    <run_dir>/<vm>/rollup/<category>.txt / .png      the VM-level instance
+
+Every counter the capture carries is a category (latency, commands/s, MBytes/s ...).
+Physical disks get the same treatment for every latency, IOPS and throughput counter,
+under `devices/` (`devices/<category>.txt / .png`, `devices/<device>/<category>.txt / .png`),
+so a counter both have (`Commands/sec`) never overwrites the VMDK chart. Before the
+charts, `all` prints a coverage note: VMDKs that have only one latency direction,
+missing IOPS counters (`Commands/sec`, `Reads/sec`, `Writes/sec`), missing read or
+write throughput, and which physical disks are covered or skipped. A missing family is
+named, never silently left out.
+`--no-charts` gives the text only; `--format`, `--size`, `--width`/`--height` style the
+images as for `category`. A category that fails to extract or render is logged and
+skipped, nothing is written for it, the rest of the run finishes, a failure summary
+goes to stderr and the exit status is 1.
+
+`--only KIND=PATTERN` / `--exclude KIND=PATTERN` (`KIND` is `vm`, `vmdk`, `device` or
+`category`; globs, case-insensitive, repeatable) restrict the whole run -- tables,
+charts and device files -- to a subset, e.g.
+`esxtop-viz all cap.csv run --only vm=web01 --only category='*MilliSec*'`. A filter that
+matches nothing exits 2 with the closest names. `index.md` at the root of the run
+directory links every chart (VMDK and `devices/`) and stats block and rolls
+min/avg/max (and p50/p95/p99 with `--percentiles`) up per category.
+
+Charts are drawn by a bounded pool of `spawn` worker processes: `--workers N`, else
+`$ESXTOP_CHART_WORKERS`, else `min(4, CPUs)`, capped at 16 and at the number of
+charts; `--workers 1` draws in-process. Each job carries only the lines it plots,
+and at most two jobs per worker are in flight, so the pool adds a fixed memory cost
+(one matplotlib import per worker), not one per category. A worker that dies is
+replaced (up to 3 times) and its charts are reported as failures.
+
+### Interactive HTML report
+
+`esxtop-viz all CAPTURE.csv RUN_DIR --html` also writes `RUN_DIR/report.html`, one
+self-contained file that opens from disk in any browser (no server) and is linked from
+`index.md`; `esxtop-viz html CAPTURE.csv RUN_DIR` writes only that file. The PNG/SVG
+output is unchanged and is still the default. It needs the optional `html` extra
+(`pip install 'esxtop-visualizer[html]'`; only plotly's bundled plotly.js is used) and
+fails with that hint, before doing any work, when plotly is missing.
+
+- **By category** lists every VMDK category and device counter. Each opens with a zoomable,
+  hoverable chart (the `--lines` highest-average instances, default 10) beside a sortable
+  MIN/AVG/MAX/samples table of *every* instance; tick rows to add or remove lines.
+- **By VM / device** is a tree VM -> VMDK, plus devices, showing all categories of the
+  chosen VM, disk or device together. Charts are drawn when opened, so a run with
+  hundreds of categories stays responsive.
+- Reuses the run's one load and job selection: `--only`/`--exclude` apply, and `--top N`
+  (default 20, 0 = all) is how many instances per category carry chart data (the table
+  still lists all of them, and the by-VM view only shows instances that do).
+- Size: plotly.js is inlined once (about 4.8 MB; `--html-cdn` links it instead for a
+  file of a few hundred KB that then needs internet). A series longer than
+  `--html-points N` (default 400) is shown as a min/max envelope - the capture is cut into
+  `N/2` buckets that each keep their minimum and maximum, so spikes survive - and the
+  report header says so; the table figures always use every sample.
+
+### Percentiles, latency flags and CSV/JSON export
+
+`stats` and `all` print MIN/AVG/MAX by default. Three opt-in flags give the
+fuller view (virtual disks and physical disks alike):
+
+```bash
+esxtop-viz stats capture.csv run --scope both --percentiles   # COUNT, MIN, AVG, P50, P95, P99, MAX
+esxtop-viz stats capture.csv run --thresholds                 # + WARN/CRIT flags (> 20 ms / > 50 ms)
+esxtop-viz all   capture.csv run --warn-ms 10 --crit-ms 30 --threshold-stat p99
+esxtop-viz all   capture.csv run --export csv,json            # writes run/summary.csv and run/summary.json
+```
+
+Percentiles interpolate linearly between closest ranks (NumPy's default) over
+the numeric samples only. Flags apply to millisecond counters, compare
+`--threshold-stat` (`avg`, `p50`, `p95` default, `p99`, `max`) against the
+limits and mark a row `WARN !` or `CRIT !!` when it is *above* one. Any of
+`--thresholds`, `--warn-ms`, `--crit-ms` or `--export` implies `--percentiles`.
+`summary.csv` has one line per column (`scope,category,instance,column,count,min,
+avg,max,p50,p95,p99,flag`); `summary.json` holds `{"thresholds": ..., "rows": [...]}`
+with the same fields and `null` where a column has no numeric samples.
+
+### One read of the capture per run
+
+Reading the CSV is the slow step, so each command reads it as few times as it
+can: `category` makes its chart and its table from one read; `stats`,
+`describe` and the web report read every category, and for `--scope both` /
+`all` / the web "both" every report, in one read, not one per category.
+To keep memory bounded a run holds at most `ESXTOP_LOAD_MAX_CELLS` cells
+(columns x rows, default 64 000 000: series are stored as 8-byte doubles, so
+that is about 0.5 GB of samples and under about 1 GB peak for a 1 GB capture),
+so a capture with more than that is read in `ceil(cells / budget)` reads
+instead of one -- a 400 MB capture (about 55 million cells) is read once, a
+1 GB capture (about 143 million) three times; raise the value when memory
+allows, or lower it for a small container. Set
+`ESXTOP_DEBUG_LOAD=1` to print how many reads a run made
+(`[load] 1 data pass over capture.csv: ...`) on stderr. The short pass that
+finds the capture's timestamps for the summary block is not counted.
 
 ## Library Usage
 
@@ -233,16 +410,26 @@ esxtop-batch-data-visualizer/
 ├── src/esxtop_visualizer/   # Core library modules
 │   ├── parser.py            # CSV parsing
 │   ├── extractor.py         # Data extraction
+│   ├── reader.py            # Streaming, column-pruned CSV reader
+│   ├── summary.py           # Capture overview (host, samples, time range)
+│   ├── describe.py          # Describe reports (console, web, physical disk)
+│   ├── report.py            # Per-run output directory layout
+│   ├── cli.py               # esxtop-viz command line
 │   └── visualizer.py        # Plotting
 ├── scripts/                 # CLI tools
+│   ├── esxtop-viz           # Runs the CLI from a checkout
 │   ├── find_column_idx.py
 │   ├── extract_column.py
+│   ├── capture_overview.py  # Capture overview; --json for tools
 │   ├── visualize_data.py
-│   ├── describe_extop.sh
+│   ├── describe_extop.sh    # Thin wrappers around esxtop-viz
+│   ├── describe_extop_web.sh
 │   └── describe_physical_disk.sh
+├── legacy/bash/             # The old bash/awk reports (reference, parity tests)
 ├── templates/               # Web UI templates
 │   └── index.html
 ├── tests/                   # Test suite
+├── benchmarks/              # Capture generator, RSS/time measure, budgets
 ├── app.py                   # Flask web application
 ├── Dockerfile               # Docker build configuration
 ├── docker-compose.yml       # Docker Compose configuration
@@ -256,14 +443,23 @@ esxtop-batch-data-visualizer/
 
 ```sh
 # Install dev dependencies
-pip install -e ".[dev]"
+pip install -e ".[dev]"   # includes flask, so the web tests run
+# (or just the web UI dependencies: pip install -e ".[web]")
 
 # Run tests
 pytest tests/ -v
 
 # With coverage
 pytest tests/ --cov=esxtop_visualizer --cov-report=html
+
+# Nightly ~1 GB peak-RSS budget check (skipped by default)
+ESXTOP_NIGHTLY=1 pytest -m nightly -s
 ```
+
+Large captures: the reader streams the file and parses only the requested
+columns. Benchmarks, the memory budget and how to run them are in
+[benchmarks/README.md](benchmarks/README.md). Loads longer than a couple of
+seconds print a progress line on stderr (`ESXTOP_PROGRESS=0` turns it off).
 
 ### Installing in Development Mode
 
@@ -290,14 +486,15 @@ This allows you to import the package from anywhere while making live edits.
 - [x] Docker containerization with web interface
 - [x] Physical Disk SCSI Device analysis (naa.*)
 - [x] VMDK Read/Write latency summary tables
+- [x] VMDK Read/Write IOPS (Commands/sec, Reads/sec, Writes/sec) stats and charts
 
 **Planned:**
 - [ ] Latency threshold alerting - Highlight VMDKs/devices exceeding thresholds (e.g., >20ms warning, >50ms critical) with color-coded output
 - [ ] Percentile statistics (P50/P95/P99) - Add percentile latency metrics to summary tables for better tail latency analysis
 - [ ] CSV/JSON export of summary tables - Export latency summaries for Excel analysis or monitoring tool integration
 - [ ] Multi-file comparison - Compare metrics between two esxtop captures (before/after analysis)
-- [ ] Interactive HTML report - Generate standalone HTML with embedded Plotly charts for easy sharing
-- [ ] IOPS/throughput analysis - Add Commands/sec and KB/sec metrics alongside latency
+- [x] Interactive HTML report (`esxtop-viz all --html`, `esxtop-viz html`) - Generate standalone HTML with embedded Plotly charts for easy sharing
+- [ ] Throughput analysis - Add KB/sec / KBps metrics alongside latency and IOPS
 - [ ] REST API endpoints - Expand web interface with API for automation/CI integration
 - [ ] Support multiple column extraction and chart overlay
 - [ ] Expand test coverage with fixtures

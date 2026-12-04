@@ -52,6 +52,7 @@ def write_capture(path, timestamps, values=None):
 @pytest.mark.parametrize("text, expected", [
     ("10/03/2025 12:00:05", datetime(2025, 10, 3, 12, 0, 5)),
     ('"10/03/2025 12:00:05"', datetime(2025, 10, 3, 12, 0, 5)),
+    ("10/03/2025 12:00:05.5", datetime(2025, 10, 3, 12, 0, 5, 500000)),
     ("10/03/2025 12:00:05.123", datetime(2025, 10, 3, 12, 0, 5, 123000)),
     ("10/03/2025 12:00:05.123456", datetime(2025, 10, 3, 12, 0, 5, 123456)),
     ("10/03/2025 12:00:05.1234567", datetime(2025, 10, 3, 12, 0, 5, 123456)),
@@ -183,13 +184,45 @@ def test_headerless_file_loses_no_sample(tmp_path):
     assert [value for _ts, value in series] == [1.5, 2.5]
 
 
-def test_short_row_gives_none_sample(tmp_path):
+def test_short_row_gives_none_sample(tmp_path, capsys):
     path = tmp_path / "ragged.csv"
     path.write_text(HEADER + '\n"10/03/2025 12:00:00","1","2"\n"10/03/2025 12:00:02"\n')
 
     series = extract_column_data(str(path), 1)
 
     assert [value for _ts, value in series] == [1.0, None]
+    err = capsys.readouterr().err
+    assert "Warning:" in err
+    assert "1 data row(s)" in err
+    assert "shorter than the header" in err
+    assert "3 columns" in err
+
+
+def test_complete_rows_do_not_warn_about_length(tmp_path, capsys):
+    csv_path = write_capture(tmp_path / "c.csv", FORMATS["us"])
+
+    extract_column_data(csv_path, 1)
+
+    assert "shorter than the header" not in capsys.readouterr().err
+
+
+def test_non_timestamp_cells_are_skipped(tmp_path):
+    """Bare numbers, counter names and empty cells are not timestamps."""
+    path = tmp_path / "mixed.csv"
+    path.write_text(
+        HEADER + "\n"
+        + '"12.5","1","2"\n'
+        + '"","",""\n'
+        + '"\\\\esx01\\Virtual Disk(vm1)\\Commands/sec","1","2"\n'
+        + '"n/a","8","80"\n'
+        + '"10/03/2025 12:00:00","7","70"\n'
+        + '"10/03/2025 12:00:02","9","90"\n',
+        encoding="utf-8",
+    )
+
+    series = extract_column_data(str(path), 1)
+
+    assert [value for _ts, value in series] == [7.0, 9.0]
 
 
 # --------------------------------------------------------------------------
@@ -359,16 +392,30 @@ def test_describe_web_fails_when_no_samples(tmp_path):
     assert "Data points" not in result.stdout
 
 
+def describe_cli(csv_path, cwd):
+    return run_script(["bash", str(ROOT / "scripts" / "describe_extop.sh"),
+                       str(csv_path)], cwd)
+
+
+def test_describe_cli_fails_when_no_samples(tmp_path):
+    """The interactive describe script also exits before the prompt."""
+    csv_path = write_capture(tmp_path / "c.csv", UNRECOGNISED)
+
+    result = describe_cli(csv_path, tmp_path)
+
+    assert result.returncode != 0
+    assert "no data points" in result.stderr.lower()
+
+
 def test_web_app_reports_failure_when_no_samples(tmp_path):
-    """app.run_describe_script (the web/JSON path) turns that into success=False."""
+    """app.run_analysis (the web/JSON path) turns that into success=False."""
     pytest.importorskip("flask")
     sys.path.insert(0, str(ROOT))
     import app as web_app
 
     csv_path = write_capture(tmp_path / "c.csv", UNRECOGNISED)
 
-    result = web_app.run_describe_script(csv_path, ROOT / "scripts",
-                                         "describe_extop_web.sh")
+    result = web_app.run_analysis(csv_path, "describe", str(tmp_path))
 
     assert result["success"] is False
-    assert "no data points" in result["error"].lower()
+    assert "no data points" in " ".join(result["errors"]).lower()
