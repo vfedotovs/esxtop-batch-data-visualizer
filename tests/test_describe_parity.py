@@ -1,10 +1,12 @@
 """Output parity: the Python describe pipeline against the old bash scripts.
 
 ``legacy/bash/`` keeps the three bash/awk reports exactly as they were after
-the capture-overview change (#41). Each case runs the old
-script and the new thin wrapper in scratch directories and requires the same
-exit status, byte-identical stdout, the same files with the same contents
-and, on success, the same stderr (bar grep's "stray \\" warnings).
+the capture-overview change (#41) and the per-run output directory (#40).
+Each case runs the old script and the new thin wrapper in scratch directories,
+with the same run directory argument, and requires the same exit status,
+byte-identical stdout, the same files (the whole run directory tree) with the
+same contents and, on success, the same stderr (bar grep's "stray \\"
+warnings).
 
 Known, intended differences are not asserted here: where bash exited 1 with
 nothing on stderr (no answer at the prompt) Python now says why.
@@ -40,9 +42,10 @@ def _run(script, csv_path, cwd, stdin):
     # tests, and give the wrapper the same one.
     env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
     env["VIRTUAL_ENV"] = str(Path(sys.executable).parent.parent)
-    proc = subprocess.run(["bash", str(script), str(csv_path)], cwd=str(cwd), env=env,
+    proc = subprocess.run(["bash", str(script), str(csv_path), "run"], cwd=str(cwd), env=env,
                           input=stdin, capture_output=True, text=True, timeout=300)
-    files = {p.name: p.read_bytes() for p in sorted(cwd.iterdir())}
+    files = {str(p.relative_to(cwd)): p.read_bytes()
+             for p in sorted(cwd.rglob("*")) if p.is_file()}
     return proc.returncode, proc.stdout, STRAY.sub("", proc.stderr), files
 
 

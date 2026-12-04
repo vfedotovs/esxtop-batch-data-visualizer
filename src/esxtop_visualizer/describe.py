@@ -23,9 +23,15 @@ Three reports are provided, each writing text to a stream:
 The output is byte-for-byte what the bash scripts printed, including their
 quirks (row order on ties, the naive comma split used for the VM listing),
 so existing users and the parity tests in ``tests/test_describe_parity.py``
-see no change. Every function takes an explicit ``output_dir`` for the
-``col_*.data`` / ``*_col_ids`` files it writes: nothing depends on, or
-changes, the process working directory.
+see no change.
+
+Results go into one per-run directory (layout: :mod:`esxtop_visualizer.report`):
+``<category>.txt`` per category, the worst ``top`` instances as
+``<vm>/<vmdk>/<category>.txt`` (``<vm>/rollup/`` for VM-level rollups,
+``devices/<device>/`` for physical disks) and ``index.txt``. No per-column
+``col_*.data`` / ``.meta`` files are written, the directory is created on the
+first write only, and nothing depends on, or changes, the process working
+directory. See :func:`resolve_run_dir` for where the directory goes.
 
 Failures raise :class:`DescribeError` after the partial report has been
 written, mirroring the scripts' ``Error: ...`` on stderr and exit status 1.
@@ -36,14 +42,15 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import Decimal
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, TextIO, Tuple
 
+from . import report as layout
 from .extractor import (
     NoSamplesError,
     TimeSeriesData,
     extract_multiple_columns,
-    save_extracted_columns,
     series_stats,
     numeric_samples,
 )
@@ -259,64 +266,73 @@ def _select(lines, keep: Callable[[str], bool], name_re, unknown: str) -> Select
     return selected
 
 
-def _write_listing(output_dir: str, name: str, listing: Sequence[str]) -> None:
-    with open(os.path.join(output_dir, name), "w", encoding="utf-8") as out:
-        out.writelines(text + "\n" for text in listing)
+# --------------------------------------------------------------------------
+# Per-run output directory
+# --------------------------------------------------------------------------
 
+def default_run_dir(path: str, now: Optional[datetime] = None) -> str:
+    """``<capture>_report_<YYYYmmdd-HHMMSS>``, relative to the current directory.
 
-def _extract(path: str, columns: List[int], output_dir: str,
-             header: Sequence[ColumnMetadata], w: _Writer,
-             quiet: bool) -> Dict[int, TimeSeriesData]:
-    """Single-pass extraction plus ``col_*.data`` / ``.meta`` files.
-
-    Prints what ``scripts/extract_columns_batch.py`` printed for the same
-    call, so the console report reads as before.
+    ``<capture>`` is the file name without its extension, worked out as the
+    scripts did (``basename "${input_file%.*}"``).
     """
-    if not quiet:
-        w.line(f"Extracting {len(columns)} columns from {path}...")
-        w.line("Reading column metadata...")
-    by_index = {col.index: col for col in header}
-    titles = {i: by_index[i].get_friendly_name() for i in columns if i in by_index}
+    stem = path.rsplit(".", 1)[0] if "." in path else path
+    stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    return f"{os.path.basename(stem.rstrip('/'))}_report_{stamp}"
+
+
+def resolve_run_dir(path: str, run_dir: Optional[str] = None) -> str:
+    """The run directory: ``run_dir``, else ``$ESXTOP_RUN_DIR``, else
+    :func:`default_run_dir`. Nothing is created here."""
+    return run_dir or os.environ.get("ESXTOP_RUN_DIR") or default_run_dir(path)
+
+
+def resolve_top(top: Optional[int] = None) -> int:
+    """Per-instance files per category: ``top``, else ``$ESXTOP_REPORT_TOP``,
+    else 20. ``0`` means every instance."""
+    if top is None:
+        text = os.environ.get("ESXTOP_REPORT_TOP") or str(layout.DEFAULT_TOP)
+        try:
+            top = int(text)
+        except ValueError:
+            raise DescribeError(f"ESXTOP_REPORT_TOP must be a whole number, not {text!r}")
+    if top < 0:
+        raise DescribeError("the per-instance file count (ESXTOP_REPORT_TOP) must be 0 or more")
+    return top
+
+
+def _write_category(run_dir: str, counter: str, lines: List[str], kind: str,
+                    top: int) -> None:
+    layout.write_category_report(run_dir, counter, layout.parse_rows(lines), kind, top)
+
+
+def _finish_run(w: "_Writer", run_dir: str, path: str) -> None:
+    files = layout.write_index(run_dir, path)
+    w.line(f"\nResults written to {run_dir} ({len(files)} files)")
+
+
+# --------------------------------------------------------------------------
+# Single-pass summary
+# --------------------------------------------------------------------------
+
+def _summarise(path: str, columns: List[int], w: "_Writer") -> Dict[int, TimeSeriesData]:
+    """Read ``columns`` in one pass; no per-column files are written."""
     try:
         results = extract_multiple_columns(path, columns)
     except NoSamplesError as error:
         raise DescribeError(str(error)) from error
-    files = save_extracted_columns(results, output_dir, column_titles=titles)
 
     duplicates = max(ts.duplicates for ts in results.values())
     if duplicates:
         w.warn(f"Warning: {duplicates} rows repeat an earlier timestamp; "
                f"the later value replaced the earlier one.")
-
-    if quiet:
-        w.line(f"Extracted {len(files)} columns.")
-    else:
-        w.line(f"Successfully extracted {len(files)} columns:")
-        for index in columns:
-            shown = os.path.join(".", f"col_{index}.data")
-            w.line(f"  - {shown} ({titles.get(index, 'Unknown')})")
+    w.line(f"Summarised {len(results)} columns (no per-column files written).")
     return results
-
-
-# A sample as the console reports read it back from a .data file: awk only
-# counted tokens shaped like a plain decimal, so "NaN", "inf" and "1e-05"
-# are skipped there (the web report uses series_stats() and keeps them).
-_PLAIN_DECIMAL = re.compile(r"-?[0-9]+(\.[0-9]+)?")
-
-
-def plain_decimal_samples(series: TimeSeriesData) -> List[float]:
-    """Samples whose written form is a plain decimal number."""
-    values = []
-    for _timestamp, value in series:
-        text = "NaN" if value is None else f"{value}"
-        if _PLAIN_DECIMAL.fullmatch(text):
-            values.append(float(text))
-    return values
 
 
 @dataclass
 class LatencyRow:
-    """One column's numbers in a latency table."""
+    """One column's numbers in a latency table (``None`` when it has no data)."""
 
     column: int
     name: str
@@ -326,25 +342,32 @@ class LatencyRow:
     maximum: Optional[float]
 
 
-def _plain_row(column: int, name: str, series: TimeSeriesData) -> LatencyRow:
-    values = plain_decimal_samples(series)
-    if not values:
-        return LatencyRow(column, name, 0, None, None, None)
-    total = 0.0
-    maximum = values[0]
-    for value in values:
-        total += value
-        if value > maximum:
-            maximum = value
-    return LatencyRow(column, name, len(values), min(values), total / len(values), maximum)
-
-
 def _stats_row(column: int, name: str, series: TimeSeriesData) -> LatencyRow:
     stats = series_stats(series)
     if stats is None:
         return LatencyRow(column, name, 0, None, None, None)
     return LatencyRow(column, name, len(numeric_samples(series)),
                       stats.minimum, stats.average, stats.maximum)
+
+
+NO_DATA = "n/a"
+
+
+def _fmt(value: Optional[float]) -> str:
+    return NO_DATA if value is None else f"{value:.4f}"
+
+
+def _row_line(row: LatencyRow) -> str:
+    """``sort_key min avg max column name samples``, tab separated."""
+    sort_key = "-1" if row.average is None else f"{row.average:.10f}"
+    return "\t".join((sort_key, _fmt(row.minimum), _fmt(row.average), _fmt(row.maximum),
+                      str(row.column), row.name, str(row.samples)))
+
+
+def _rows(results: Dict[int, TimeSeriesData], names: Dict[int, str],
+          unknown: str) -> List[LatencyRow]:
+    return [_stats_row(column, names.get(column, unknown), series)
+            for column, series in results.items()]
 
 
 # --------------------------------------------------------------------------
@@ -363,26 +386,32 @@ def _stdin_confirm(prompt: str) -> Optional[str]:
 
 
 def describe_report(path: str, out: TextIO, err: Optional[TextIO] = None,
-                    output_dir: str = ".", color: bool = True,
-                    answer: Optional[Callable[[str], Optional[str]]] = None) -> None:
+                    run_dir: Optional[str] = None, top: Optional[int] = None,
+                    color: bool = True,
+                    answer: Optional[Callable[[str], Optional[str]]] = None) -> str:
     """The interactive console summary (``make describe``).
 
     Args:
         path: Capture CSV.
         out: Stream for the report.
         err: Stream for warnings (defaults to a discarded buffer).
-        output_dir: Where ``col_*.data``, ``.meta`` and the
-            ``vdisk_avg_ms_*__all_col_ids`` listings are written.
+        run_dir: Per-run output directory (see :func:`resolve_run_dir`).
+        top: Per-instance files per category (see :func:`resolve_top`).
         color: Emit ANSI bold for headings.
         answer: Called with the prompt; returns the user's reply, or ``None``
             at end of input. Defaults to reading stdin. Pass
             ``lambda _prompt: "y"`` to run non-interactively.
+
+    Returns:
+        The run directory written.
 
     Raises:
         DescribeError: on invalid input, or when the user declines to go on.
     """
     w = _Writer(out, err, color)
     check_input_file(path)
+    run_dir = resolve_run_dir(path, run_dir)
+    top = resolve_top(top)
     answer = answer or _stdin_confirm
 
     w.line("Extracting values for summary report...please wait")
@@ -423,21 +452,16 @@ def describe_report(path: str, out: TextIO, err: Optional[TextIO] = None,
         w.line("Invalid input. Please enter y or n.")
         raise DescribeError("")
 
-    header = parse_csv_header(path)
-    lines = _column_lines(header)
+    lines = _column_lines(parse_csv_header(path))
 
-    for direction, verb, listing_name in (
-        ("Write", "write", "vdisk_avg_ms_write__all_col_ids"),
-        ("Read", "read", "vdisk_avg_ms_read__all_col_ids"),
-    ):
+    for direction, verb in (("Write", "write"), ("Read", "read")):
         counter = f"Average MilliSec/{direction}"
         if direction == "Read":
             w.line("\n\n" + rule)
             w.line("Creating SCSI Read Latency Table...")
             w.line(rule)
-        w.line(f"Creating file {listing_name} with indexes and SCSI names...")
+        w.line(f"Finding {counter} column indexes and SCSI names...")
         selected = _select(lines, lambda text: counter in text, _VMDK_NAME, "unknown_vmdk")
-        _write_listing(output_dir, listing_name, selected.listing)
         if not selected.listing:
             raise DescribeError(f"no matching columns for '{counter}' in '{path}'")
 
@@ -457,36 +481,33 @@ def describe_report(path: str, out: TextIO, err: Optional[TextIO] = None,
         else:
             w.line("Started extracting Read data points based on index list...")
         w.line(f"Extracting {len(selected.columns)} columns in a single pass (efficient)...")
-        results = _extract(path, selected.columns, output_dir, header, w, quiet=False)
+        results = _summarise(path, selected.columns, w)
         w.line("Extraction complete!" if direction == "Write" else "Read extraction complete!")
 
         w.line(f"Creating vdisk average and max {verb} latency ms table for each "
                "vmdk (sorted by average)...")
-        rows = []
-        for index in selected.columns:
-            row = _plain_row(index, selected.names.get(index, "unknown_vmdk"), results[index])
-            data_file = f"col_{index}.data"
-            if row.average is None:
-                rows.append(f"9999999999\tNaN\tNaN\t{data_file}\t{row.name}")
-            else:
-                rows.append(f"{row.average:.10f}\t{row.average:.4f}\t{row.maximum:.4f}"
-                            f"\t{data_file}\t{row.name}")
+        lines_out = [_row_line(r) for r in _rows(results, selected.names, "unknown_vmdk")]
         w.line()
         w.line(w.bold(f"SCSI {direction} Latency Summary ({counter})"))
         w.line(rule)
-        for text in _sort_rows(rows, descending=False):
-            _key, avg, maximum, data_file, name = text.split("\t", 4)
-            w.line(f"VMDK: {name}  File: {data_file}  Average: {avg}  Max: {maximum}")
-            if avg == "NaN":
-                w.line(f"Warning: no numeric samples in {data_file}")
+        # Ascending by average, columns with no numeric samples last.
+        ordered = _sort_rows(lines_out, descending=False)
+        ordered = ([t for t in ordered if t.split("\t")[1] != NO_DATA]
+                   + [t for t in ordered if t.split("\t")[1] == NO_DATA])
+        for text in ordered:
+            _key, _min, avg, maximum, col, name, _samples = text.split("\t")
+            w.line(f"VMDK: {name}  Column: {col}  Average: {avg}  Max: {maximum}")
+            if avg == NO_DATA:
+                w.line(f"Warning: no numeric samples in column {col}")
+        _write_category(run_dir, counter, lines_out, layout.KIND_VMDK, top)
+
+    _finish_run(w, run_dir, path)
+    return run_dir
 
 
 # --------------------------------------------------------------------------
 # VM VMDK stats (was scripts/describe_extop_web.sh)
 # --------------------------------------------------------------------------
-
-NO_DATA = "n/a"
-
 
 @dataclass
 class CounterTable:
@@ -494,16 +515,6 @@ class CounterTable:
 
     counter: str
     rows: List[LatencyRow]
-
-
-def _fmt(value: Optional[float]) -> str:
-    return NO_DATA if value is None else f"{value:.4f}"
-
-
-def _counter_row_line(row: LatencyRow) -> str:
-    sort_key = "-1" if row.average is None else f"{row.average:.10f}"
-    return "\t".join((sort_key, _fmt(row.minimum), _fmt(row.average), _fmt(row.maximum),
-                      str(row.column), row.name, str(row.samples)))
 
 
 def _print_overview_block(w: _Writer, overview: CaptureOverview) -> None:
@@ -540,7 +551,7 @@ def _print_counter_table(w: _Writer, table: CounterTable) -> None:
     w.line(row("SCOPE", "VMDK", "MIN", "AVG", "MAX", "COLUMN"))
     w.line(rule)
     rows = idle = nodata = 0
-    for line in _sort_rows([_counter_row_line(r) for r in table.rows], descending=True):
+    for line in _sort_rows([_row_line(r) for r in table.rows], descending=True):
         _key, minimum, avg, maximum, col, name, samples = line.split("\t")
         if not name:
             continue
@@ -577,10 +588,12 @@ def vm_counter_columns(path: str) -> List[Tuple[str, List[Tuple[int, str]]]]:
 
 
 def vm_stats_report(path: str, out: TextIO, err: Optional[TextIO] = None,
-                    output_dir: str = ".", color: bool = True) -> List[CounterTable]:
+                    run_dir: Optional[str] = None, top: Optional[int] = None,
+                    color: bool = True) -> List[CounterTable]:
     """The non-interactive VM VMDK report the web app and docker-stats show.
 
-    Returns the tables it printed, for callers that want the numbers.
+    Writes ``<category>.txt`` and the worst ``top`` instances per counter into
+    the run directory. Returns the tables it printed.
 
     Raises:
         DescribeError: on invalid input or when the capture has no samples,
@@ -588,6 +601,8 @@ def vm_stats_report(path: str, out: TextIO, err: Optional[TextIO] = None,
     """
     w = _Writer(out, err, color)
     check_input_file(path)
+    run_dir = resolve_run_dir(path, run_dir)
+    top = resolve_top(top)
     w.line("Reading capture summary...")
     overview = read_overview(path)
     _print_overview_block(w, overview)
@@ -606,21 +621,20 @@ def vm_stats_report(path: str, out: TextIO, err: Optional[TextIO] = None,
         raise DescribeError(f"no VM VMDK categories found in '{path}'.")
     w.line(f"\n\nFound {len(counters)} VM VMDK stat categories.")
 
-    header = parse_csv_header(path)
     tables = []
     for counter, pairs in counters:
         if not pairs:
             raise DescribeError(f"no matching columns for '{counter}' in '{path}'")
         columns = [column for column, _instance in pairs]
-        names = dict(pairs)
         w.line(f"\nExtracting {len(columns)} {counter} columns in a single pass...")
-        results = _extract(path, columns, output_dir, header, w, quiet=True)
-        table = CounterTable(counter, [
-            _stats_row(column, names.get(column, "unknown_vmdk"), series)
-            for column, series in results.items()
-        ])
+        results = _summarise(path, columns, w)
+        table = CounterTable(counter, _rows(results, dict(pairs), "unknown_vmdk"))
         _print_counter_table(w, table)
+        _write_category(run_dir, counter, [_row_line(r) for r in table.rows],
+                        layout.KIND_VMDK, top)
         tables.append(table)
+
+    _finish_run(w, run_dir, path)
     return tables
 
 
@@ -645,20 +659,13 @@ def physical_devices(path: str) -> List[str]:
     return sorted(names)
 
 
-def _print_pdisk_table(w: _Writer, title: str, rows: List[LatencyRow]) -> None:
+def _print_pdisk_table(w: _Writer, title: str, lines: List[str]) -> None:
     rule = "-" * 67
 
     def row(*cells):
         widths = ((38, True), (9, False), (9, False), (8, False))
         return "  ".join(_pad(c, n, left) for c, (n, left) in zip(cells, widths))
 
-    lines = []
-    for item in rows:
-        if item.average is None:
-            lines.append(f"-1\tn/a\tn/a\t{item.column}\t{item.name}\t0")
-        else:
-            lines.append(f"{item.average:.10f}\t{item.average:.4f}\t{item.maximum:.4f}"
-                         f"\t{item.column}\t{item.name}\t{item.samples}")
     w.line()
     w.line(w.bold(title))
     w.line(rule)
@@ -666,7 +673,7 @@ def _print_pdisk_table(w: _Writer, title: str, rows: List[LatencyRow]) -> None:
     w.line(rule)
     count = nodata = 0
     for line in _sort_rows(lines, descending=True):
-        _key, avg, maximum, col, device, _samples = line.split("\t")
+        _key, _min, avg, maximum, col, device, _samples = line.split("\t")
         if not device:
             continue
         count += 1
@@ -681,10 +688,12 @@ def _print_pdisk_table(w: _Writer, title: str, rows: List[LatencyRow]) -> None:
 
 
 def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
-                 output_dir: str = ".", color: bool = True) -> Dict[str, List[LatencyRow]]:
+                 run_dir: Optional[str] = None, top: Optional[int] = None,
+                 color: bool = True) -> Dict[str, List[LatencyRow]]:
     """Physical-disk driver latency report (``make describe-pdisk``).
 
-    Returns ``{"Read": rows, "Write": rows}`` for the tables printed.
+    Writes ``<category>.txt`` and ``devices/<device>/<category>.txt`` into the
+    run directory. Returns ``{"Read": rows, "Write": rows}``.
 
     Raises:
         DescribeError: on invalid input, no ``naa.*`` devices, no driver
@@ -692,6 +701,8 @@ def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
     """
     w = _Writer(out, err, color)
     check_input_file(path)
+    run_dir = resolve_run_dir(path, run_dir)
+    top = resolve_top(top)
     rule = "=" * 42
     dash = "-" * 42
     w.line()
@@ -709,8 +720,7 @@ def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
         w.line(text)
     w.line(dash)
 
-    header = parse_csv_header(path)
-    lines = _column_lines(header)
+    lines = _column_lines(parse_csv_header(path))
     tables: Dict[str, List[LatencyRow]] = {}
     for direction in ("Read", "Write"):
         counter = f"Average Driver MilliSec/{direction}"
@@ -723,8 +733,6 @@ def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
             and counter in text,
             _DEVICE_NAME, "unknown_device",
         )
-        _write_listing(output_dir, f"pdisk_avg_driver_ms_{direction.lower()}__all_col_ids",
-                       selected.listing)
         w.line(f"Found {len(selected.listing)} physical disk {direction.lower()} "
                "latency columns.")
         if not selected.listing:
@@ -733,15 +741,17 @@ def pdisk_report(path: str, out: TextIO, err: Optional[TextIO] = None,
                 f"'{counter}' in '{path}'"
             )
         w.line(f"Extracting {len(selected.columns)} columns in a single pass...")
-        results = _extract(path, selected.columns, output_dir, header, w, quiet=True)
-        rows = [_plain_row(index, selected.names.get(index, "unknown_device"), results[index])
-                for index in selected.columns]
+        results = _summarise(path, selected.columns, w)
+        rows = _rows(results, selected.names, "unknown_device")
+        row_lines = [_row_line(r) for r in rows]
         _print_pdisk_table(
-            w, f"PHYSICAL DISK {direction.upper()} LATENCY  ({counter})", rows)
+            w, f"PHYSICAL DISK {direction.upper()} LATENCY  ({counter})", row_lines)
+        _write_category(run_dir, counter, row_lines, layout.KIND_DEVICE, top)
         tables[direction] = rows
 
     w.line()
     w.line(w.bold("Physical Disk Analysis Complete!"))
+    _finish_run(w, run_dir, path)
     return tables
 
 
@@ -765,8 +775,10 @@ class ReportResult:
     warnings: str = ""
 
 
-def run_report(name: str, path: str, output_dir: str, color: bool = False) -> ReportResult:
-    """Run report ``name`` (``describe`` or ``describe-pdisk``) in-process.
+def run_report(name: str, path: str, run_dir: str, color: bool = False,
+               top: Optional[int] = None) -> ReportResult:
+    """Run report ``name`` (``describe`` or ``describe-pdisk``) in-process,
+    writing its results into ``run_dir``.
 
     Never raises for a report failure: the partial output and the
     ``Error: ...`` text are returned, as the web app expects.
@@ -774,7 +786,7 @@ def run_report(name: str, path: str, output_dir: str, color: bool = False) -> Re
     report = REPORTS[name]
     out, err = io.StringIO(), io.StringIO()
     try:
-        report(path, out, err, output_dir=output_dir, color=color)
+        report(path, out, err, run_dir=run_dir, top=top, color=color)
     except DescribeError as error:
         message = f"Error: {error.message}" if error.message else "Report stopped."
         return ReportResult(out.getvalue(), False, message, err.getvalue())

@@ -131,11 +131,33 @@ Override `IMAGE=` to run a published tag instead of a locally built one.
 
 2. **Describe collected batch data** from CSV file
    ```sh
-   ./scripts/describe_extop.sh esxtop_batch_data.csv          # or: make describe
+   ./scripts/describe_extop.sh esxtop_batch_data.csv [run_dir]   # or: make describe [RUN_DIR=<dir>]
    ```
    The script is a thin wrapper around the `esxtop-viz` CLI below; add
    `--yes` (or set `ESXTOP_NONINTERACTIVE=1`) to skip the prompt before the
    latency tables.
+
+   Results go into one per-run directory (the optional second argument, or
+   `$ESXTOP_RUN_DIR`, or a fresh `esxtop_batch_data_report_<time>/` in the
+   current directory, created on the first write) instead of two files per
+   column. A 34,000-column capture used to leave about 69,000 files; it now
+   leaves a few hundred:
+   ```
+   run_dir/
+   ├── index.txt                          # files in this run
+   ├── Average_MilliSec_Write.txt         # every instance, worst first (one per category)
+   ├── <vm>/<vmdk>/<category>.txt         # the worst instances of each category
+   ├── <vm>/rollup/<category>.txt         # a VM-level rollup instance
+   └── devices/<device>/<category>.txt    # physical disks (describe_physical_disk.sh)
+   ```
+   The per-category table always lists every column; the per-instance files are
+   written for the 20 highest-average instances of each category
+   (`ESXTOP_REPORT_TOP=<n>` or `--top <n>`, `0` for all). Path components are
+   sanitised (anything but letters, digits, `.`, `_` and `-` becomes `_`). The
+   web app and `make describe` / `make describe-pdisk RUN_DIR=<dir>` use the
+   same layout, and none of them write `col_*.data` / `col_*.meta` files.
+   Those are still what `extract_column.py`, `extract_columns_batch.py` and
+   `esxtop-viz chart` produce when you ask for a column explicitly.
 
 3. **List what the capture contains**, in a form other tools can consume
    ```sh
@@ -188,15 +210,18 @@ implementation (`esxtop_visualizer.describe`). Its CLI is installed as
 
 | Command | What it prints | Was |
 |---|---|---|
-| `esxtop-viz describe CAPTURE.csv [--yes]` | Capture summary, VM and VMDK lists, write and read latency tables | `scripts/describe_extop.sh` |
-| `esxtop-viz stats CAPTURE.csv` | MIN/AVG/MAX table for every VM VMDK counter in the header (the web report) | `scripts/describe_extop_web.sh` |
-| `esxtop-viz stats CAPTURE.csv --scope pdisk` | Physical disk (`naa.*`) driver read/write latency | `scripts/describe_physical_disk.sh` |
+| `esxtop-viz describe CAPTURE.csv [RUN_DIR] [--yes]` | Capture summary, VM and VMDK lists, write and read latency tables | `scripts/describe_extop.sh` |
+| `esxtop-viz stats CAPTURE.csv [RUN_DIR]` | MIN/AVG/MAX table for every VM VMDK counter in the header (the web report) | `scripts/describe_extop_web.sh` |
+| `esxtop-viz stats CAPTURE.csv [RUN_DIR] --scope pdisk` | Physical disk (`naa.*`) driver read/write latency | `scripts/describe_physical_disk.sh` |
 | `esxtop-viz list CAPTURE.csv [--pattern RE] [--categories]` | Header columns, or `vm<TAB>vmdk<TAB>counter` categories | `scripts/find_column_idx.py` |
 | `esxtop-viz chart CAPTURE.csv COLUMN [--scale S]` | Extracts one column and saves `esxtop_col_N.png` | `extract` + `plot-save` |
-| `esxtop-viz all CAPTURE.csv` | `stats` for VMs, then for physical disks | web "both" |
+| `esxtop-viz all CAPTURE.csv [RUN_DIR]` | `stats` for VMs, then for physical disks | web "both" |
 
-Every command that writes `col_*.data` files takes `--output-dir DIR`
-(default: the current directory). The three `scripts/describe_*.sh` scripts
+`describe`, `stats` and `all` write the per-run directory described above
+(`RUN_DIR`, else `$ESXTOP_RUN_DIR`, else `<capture>_report_<time>`; `--top N`
+or `$ESXTOP_REPORT_TOP` per-instance files per category). `chart` writes
+`col_N.data` and the PNG into `--output-dir DIR` (default: the current
+directory). The three `scripts/describe_*.sh` scripts
 remain as one-line wrappers so existing commands and Makefile targets keep
 working; the original bash is kept for reference, and for the parity tests,
 in `legacy/bash/`.
@@ -238,6 +263,7 @@ esxtop-batch-data-visualizer/
 │   ├── extractor.py         # Data extraction
 │   ├── summary.py           # Capture overview (host, samples, time range)
 │   ├── describe.py          # Describe reports (console, web, physical disk)
+│   ├── report.py            # Per-run output directory layout
 │   ├── cli.py               # esxtop-viz command line
 │   └── visualizer.py        # Plotting
 ├── scripts/                 # CLI tools

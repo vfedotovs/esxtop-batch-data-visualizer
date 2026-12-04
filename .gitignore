@@ -21,6 +21,9 @@ pdisk_avg_driver_ms_read__all_col_ids
 pdisk_avg_driver_ms_write__all_col_ids
 *_col_ids
 
+# Per-run output directories of the describe scripts
+*_report_*/
+
 # Python packaging
 *.egg-info/
 dist/

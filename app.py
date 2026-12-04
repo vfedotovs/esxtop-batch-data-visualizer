@@ -30,6 +30,12 @@ app.config['OUTPUT_RETENTION_HOURS'] = float(
 
 ALLOWED_EXTENSIONS = {'csv'}
 
+# The describe reports write their results into this directory inside each
+# upload's output directory, in the same <vm>/<vmdk>/<category>.txt layout the
+# CLI uses (src/esxtop_visualizer/report.py). No per-column files are written.
+RUN_DIR_NAME = 'report'
+RESULT_EXTENSIONS = ('.png', '.txt')
+
 # Reports run for each analysis_type, in order, with the heading shown above
 # each. 'both' runs every entry.
 ANALYSES = (
@@ -104,14 +110,24 @@ def prune_old_outputs():
             continue
 
 
+def list_result_files(output_dir, run_dir):
+    """Relative paths of the charts and text results under ``run_dir``, sorted."""
+    found = []
+    for root, _dirs, names in os.walk(run_dir):
+        for name in names:
+            if name.endswith(RESULT_EXTENSIONS):
+                found.append(os.path.relpath(os.path.join(root, name), output_dir))
+    return sorted(found)
+
+
 def run_analysis(csv_path, analysis_type, output_dir):
     """
     Run the describe reports on an uploaded capture, in-process.
 
     The reports are library calls (esxtop_visualizer.describe), not bash
-    subprocesses, and every file they write goes to ``output_dir`` by explicit
-    path: the process working directory is never changed, so concurrent
-    requests cannot write into each other's directories.
+    subprocesses, and every file they write goes to ``<output_dir>/report`` by
+    explicit path: the process working directory is never changed, so
+    concurrent requests cannot write into each other's directories.
 
     Args:
         csv_path: Path to the uploaded CSV file
@@ -129,20 +145,21 @@ def run_analysis(csv_path, analysis_type, output_dir):
         'errors': []
     }
 
+    run_dir = os.path.join(output_dir, RUN_DIR_NAME)
+
     try:
         for report, title in ANALYSES:
             if analysis_type not in (report, 'both'):
                 continue
-            result = run_report(report, str(csv_path), output_dir)
+            result = run_report(report, str(csv_path), run_dir)
             results['output'] += f"\n{'='*60}\n{title}\n{'='*60}\n"
             results['output'] += result.output
             if not result.success:
                 results['errors'].append(result.error or f'Unknown error in {report}')
 
-        # Collect generated files
-        for f in os.listdir(output_dir):
-            if f.endswith(('.png', '.data', '_col_ids')):
-                results['files'].append(f)
+        # Collect the run directory's results, as paths relative to the
+        # upload's output directory (what /download/<output_dir>/<path> takes).
+        results['files'] = list_result_files(output_dir, run_dir)
 
         results['success'] = len(results['errors']) == 0
 
@@ -195,15 +212,19 @@ def upload_file():
     return jsonify(results)
 
 
-@app.route('/download/<output_dir>/<filename>')
+@app.route('/download/<output_dir>/<path:filename>')
 def download_file(output_dir, filename):
-    """Download a generated file."""
-    # Security: ensure we're only accessing files in output folder
+    """Download a generated file; ``filename`` may be nested (``report/VM1/...``)."""
+    # Security: every component is reduced to the characters secure_filename
+    # keeps, so neither "..", an absolute path nor a separator survives. The
+    # result links only to files inside the output folder.
     safe_dir = secure_filename(output_dir)
-    safe_file = secure_filename(filename)
-    file_path = os.path.join(app.config['OUTPUT_FOLDER'], safe_dir, safe_file)
+    parts = [secure_filename(part) for part in filename.split('/')]
+    if not safe_dir or not all(parts):
+        return jsonify({'error': 'File not found'}), 404
+    file_path = os.path.join(app.config['OUTPUT_FOLDER'], safe_dir, *parts)
 
-    if os.path.exists(file_path):
+    if os.path.isfile(file_path):
         return send_file(file_path, as_attachment=True)
     return jsonify({'error': 'File not found'}), 404
 

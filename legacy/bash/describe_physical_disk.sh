@@ -31,8 +31,19 @@ if [[ ! -r "$input_file" ]]; then
   die "The file '$input_file' is not readable!"
 fi
 
+# Per-run output directory (layout: src/esxtop_visualizer/report.py). Second
+# argument, else $ESXTOP_RUN_DIR, else a fresh <capture>_report_<time> directory
+# in the current directory (created on the first write). Nothing else is written
+# outside it.
+run_dir="${2:-${ESXTOP_RUN_DIR:-}}"
+if [[ -z "$run_dir" ]]; then
+  run_dir="$(basename "${input_file%.*}")_report_$(date +%Y%m%d-%H%M%S)"
+fi
+report_top="${ESXTOP_REPORT_TOP:-20}"
+
 # Render a physical-disk latency summary as a fixed-width table, worst first.
-# Input columns: sort_key <TAB> avg <TAB> max <TAB> column <TAB> device <TAB> samples
+# Input columns: sort_key <TAB> min <TAB> avg <TAB> max <TAB> column <TAB> device <TAB> samples
+# (the min is kept for the per-run report files; the table does not show it)
 print_pdisk_table() {
   local title="$1"
   local data_file="$2"
@@ -46,7 +57,7 @@ print_pdisk_table() {
 
   local rows=0
   local nodata=0
-  while IFS=$'\t' read -r _sort_key avg max col device _samples; do
+  while IFS=$'\t' read -r _sort_key _min avg max col device _samples; do
     [ -z "$device" ] && continue
     rows=$((rows + 1))
     printf "%-38s  %9s  %9s  %8s\n" "$device" "$avg" "$max" "$col"
@@ -93,17 +104,18 @@ echo -e "\n\n=========================================="
 echo "Creating Physical Disk Read Latency Table..."
 echo "=========================================="
 
-rm -f "pdisk_avg_driver_ms_read__all_col_ids"
+pdisk_read_ids=$(mktemp)
 
 # Find columns matching Physical Disk SCSI Device with naa.* and Average Driver MilliSec/Read
 python3 "$SCRIPT_DIR/find_column_idx.py" "$input_file" | \
   { grep -E "Physical Disk SCSI Device.*naa\." || true; } | \
-  { grep -E "Average Driver MilliSec/Read" || true; } > pdisk_avg_driver_ms_read__all_col_ids
+  { grep -E "Average Driver MilliSec/Read" || true; } > "$pdisk_read_ids"
 
-pdisk_avg_rd_ms_index_count=$(wc -l < "pdisk_avg_driver_ms_read__all_col_ids" | tr -d ' ')
+pdisk_avg_rd_ms_index_count=$(wc -l < "$pdisk_read_ids" | tr -d ' ')
 printf "Found %s physical disk read latency columns.\n" "$pdisk_avg_rd_ms_index_count"
 
 if [ "$pdisk_avg_rd_ms_index_count" -eq 0 ]; then
+  rm -f "$pdisk_read_ids"
   die "no matching columns for Physical Disk SCSI Device (naa.*) 'Average Driver MilliSec/Read' in '$input_file'"
 fi
 
@@ -122,43 +134,33 @@ while IFS= read -r line; do
       pdisk_by_col_read["$col_idx"]="unknown_device"
     fi
   fi
-done < pdisk_avg_driver_ms_read__all_col_ids
+done < "$pdisk_read_ids"
 
 
 total_pdisk_read_files=${#pdisk_rd_col_numbers[@]}
-generated_files_pdisk_read=()
 
-# Extract all READ columns in a single pass
+# Extract all READ columns in a single pass and summarise them from the same
+# pass. --no-save: a report-only run writes no per-column files.
 echo "Extracting $total_pdisk_read_files columns in a single pass..."
-python3 "$SCRIPT_DIR/extract_columns_batch.py" --quiet "$input_file" "${pdisk_rd_col_numbers[@]}"
+tmp_stats_pdisk_read=$(mktemp)
+python3 "$SCRIPT_DIR/extract_columns_batch.py" --quiet --no-save \
+  --stats "$tmp_stats_pdisk_read" "$input_file" "${pdisk_rd_col_numbers[@]}"
 
-# Build generated_files array
-for num in "${pdisk_rd_col_numbers[@]}"; do
-  generated_files_pdisk_read+=("col_${num}.data")
-done
-
+# Attach the device name, which only this script knows, to each column's row.
 tmp_summary_pdisk_read=$(mktemp)
-for file in "${generated_files_pdisk_read[@]}"; do
-  col_num=$(printf '%s\n' "$file" | sed -n 's/.*col_\([0-9][0-9]*\)\.data/\1/p')
+while IFS=$'\t' read -r col_num sort_key min avg max samples; do
+  [ -z "$col_num" ] && continue
   device_name="${pdisk_by_col_read[$col_num]:-unknown_device}"
-  awk '
-    $3 ~ /^-?[0-9]+(\.[0-9]+)?$/ {
-      sum += $3
-      if (!seen || $3 > max) { max = $3; seen = 1 }
-      n++
-    }
-    END {
-      if (n > 0) {
-        avg = sum/n
-        printf "%.10f\t%.4f\t%.4f\t%s\t%s\t%s\n", avg, avg, max, col, device, n
-      } else {
-        printf "-1\tn/a\tn/a\t%s\t%s\t0\n", col, device
-      }
-    }
-  ' device="$device_name" col="$col_num" "$file" >> "$tmp_summary_pdisk_read"
-done
+  printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
+    "$sort_key" "$min" "$avg" "$max" "$col_num" "$device_name" "$samples" \
+    >> "$tmp_summary_pdisk_read"
+done < "$tmp_stats_pdisk_read"
+rm -f "$tmp_stats_pdisk_read" "$pdisk_read_ids"
 
 print_pdisk_table "PHYSICAL DISK READ LATENCY  (Average Driver MilliSec/Read)" "$tmp_summary_pdisk_read"
+python3 "$SCRIPT_DIR/write_category_report.py" --run-dir "$run_dir" \
+  --kind device --category "Average Driver MilliSec/Read" --top "$report_top" \
+  "$tmp_summary_pdisk_read" > /dev/null
 rm -f "$tmp_summary_pdisk_read"
 
 # ============================================================
@@ -168,17 +170,18 @@ echo -e "\n\n=========================================="
 echo "Creating Physical Disk Write Latency Table..."
 echo "=========================================="
 
-rm -f "pdisk_avg_driver_ms_write__all_col_ids"
+pdisk_write_ids=$(mktemp)
 
 # Find columns matching Physical Disk SCSI Device with naa.* and Average Driver MilliSec/Write
 python3 "$SCRIPT_DIR/find_column_idx.py" "$input_file" | \
   { grep -E "Physical Disk SCSI Device.*naa\." || true; } | \
-  { grep -E "Average Driver MilliSec/Write" || true; } > pdisk_avg_driver_ms_write__all_col_ids
+  { grep -E "Average Driver MilliSec/Write" || true; } > "$pdisk_write_ids"
 
-pdisk_avg_wr_ms_index_count=$(wc -l < "pdisk_avg_driver_ms_write__all_col_ids" | tr -d ' ')
+pdisk_avg_wr_ms_index_count=$(wc -l < "$pdisk_write_ids" | tr -d ' ')
 printf "Found %s physical disk write latency columns.\n" "$pdisk_avg_wr_ms_index_count"
 
 if [ "$pdisk_avg_wr_ms_index_count" -eq 0 ]; then
+  rm -f "$pdisk_write_ids"
   die "no matching columns for Physical Disk SCSI Device (naa.*) 'Average Driver MilliSec/Write' in '$input_file'"
 fi
 
@@ -197,43 +200,36 @@ while IFS= read -r line; do
       pdisk_by_col_write["$col_idx"]="unknown_device"
     fi
   fi
-done < pdisk_avg_driver_ms_write__all_col_ids
+done < "$pdisk_write_ids"
 
 
 total_pdisk_write_files=${#pdisk_wr_col_numbers[@]}
-generated_files_pdisk_write=()
 
-# Extract all WRITE columns in a single pass
+# Extract all WRITE columns in a single pass and summarise them from the same
+# pass. --no-save: a report-only run writes no per-column files.
 echo "Extracting $total_pdisk_write_files columns in a single pass..."
-python3 "$SCRIPT_DIR/extract_columns_batch.py" --quiet "$input_file" "${pdisk_wr_col_numbers[@]}"
+tmp_stats_pdisk_write=$(mktemp)
+python3 "$SCRIPT_DIR/extract_columns_batch.py" --quiet --no-save \
+  --stats "$tmp_stats_pdisk_write" "$input_file" "${pdisk_wr_col_numbers[@]}"
 
-# Build generated_files array
-for num in "${pdisk_wr_col_numbers[@]}"; do
-  generated_files_pdisk_write+=("col_${num}.data")
-done
-
+# Attach the device name, which only this script knows, to each column's row.
 tmp_summary_pdisk_write=$(mktemp)
-for file in "${generated_files_pdisk_write[@]}"; do
-  col_num=$(printf '%s\n' "$file" | sed -n 's/.*col_\([0-9][0-9]*\)\.data/\1/p')
+while IFS=$'\t' read -r col_num sort_key min avg max samples; do
+  [ -z "$col_num" ] && continue
   device_name="${pdisk_by_col_write[$col_num]:-unknown_device}"
-  awk '
-    $3 ~ /^-?[0-9]+(\.[0-9]+)?$/ {
-      sum += $3
-      if (!seen || $3 > max) { max = $3; seen = 1 }
-      n++
-    }
-    END {
-      if (n > 0) {
-        avg = sum/n
-        printf "%.10f\t%.4f\t%.4f\t%s\t%s\t%s\n", avg, avg, max, col, device, n
-      } else {
-        printf "-1\tn/a\tn/a\t%s\t%s\t0\n", col, device
-      }
-    }
-  ' device="$device_name" col="$col_num" "$file" >> "$tmp_summary_pdisk_write"
-done
+  printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
+    "$sort_key" "$min" "$avg" "$max" "$col_num" "$device_name" "$samples" \
+    >> "$tmp_summary_pdisk_write"
+done < "$tmp_stats_pdisk_write"
+rm -f "$tmp_stats_pdisk_write" "$pdisk_write_ids"
 
 print_pdisk_table "PHYSICAL DISK WRITE LATENCY  (Average Driver MilliSec/Write)" "$tmp_summary_pdisk_write"
+python3 "$SCRIPT_DIR/write_category_report.py" --run-dir "$run_dir" \
+  --kind device --category "Average Driver MilliSec/Write" --top "$report_top" \
+  "$tmp_summary_pdisk_write" > /dev/null
 rm -f "$tmp_summary_pdisk_write"
 
 echo -e "\n\033[1mPhysical Disk Analysis Complete!\033[0m"
+
+report_files=$(python3 "$SCRIPT_DIR/write_category_report.py" --run-dir "$run_dir" --index --capture "$input_file")
+printf '\nResults written to %s (%s files)\n' "$run_dir" "$report_files"

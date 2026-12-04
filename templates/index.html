@@ -466,22 +466,18 @@
             return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
         }
 
-        // A real capture yields one col_<n>.data per matched column, which can
-        // run to hundreds of links and bury the readable report. Those and the
-        // *_col_ids index listings are working files of the analysis, so they
-        // are collapsed rather than dropped: still downloadable, just not the
-        // first thing on the page.
+        // Results arrive as paths inside the run directory: the per-category
+        // tables (report/<category>.txt) and, nested one or two levels deeper,
+        // the worst instances (report/<vm>/<vmdk>/<category>.txt). The tables
+        // are the readable part; the per-instance files are collapsed rather
+        // than dropped, still downloadable but not the first thing on the page.
         function isIntermediate(name) {
-            return /^col_\d+\.data$/.test(name) || name.endsWith('_col_ids');
-        }
-
-        function columnNumber(name) {
-            const m = name.match(/^col_(\d+)\.data$/);
-            return m ? parseInt(m[1], 10) : Number.MAX_SAFE_INTEGER;
+            return name.split('/').length > 2;
         }
 
         function fileLink(dir, name) {
-            return `<a href="/download/${encodeURIComponent(dir)}/${encodeURIComponent(name)}"
+            const path = name.split('/').map(encodeURIComponent).join('/');
+            return `<a href="/download/${encodeURIComponent(dir)}/${path}"
                        target="_blank" rel="noopener">${name}</a>`;
         }
 
@@ -493,8 +489,7 @@
 
             const primary = files.filter(f => !isIntermediate(f));
             const working = files.filter(isIntermediate)
-                                 .sort((a, b) => columnNumber(a) - columnNumber(b) ||
-                                                 a.localeCompare(b));
+                                 .sort((a, b) => a.localeCompare(b));
 
             let html = '';
             if (primary.length > 0) {
@@ -503,10 +498,10 @@
             }
             if (working.length > 0) {
                 html += `<details class="working-files">
-                             <summary>Working files (${working.length})</summary>
-                             <p class="working-files-note">Per-column extracts and column-index
-                                listings produced during analysis. The report above is generated
-                                from these.</p>
+                             <summary>Per-instance results (${working.length})</summary>
+                             <p class="working-files-note">The worst instances of each category,
+                                one file each, laid out as vm/vmdk/category.txt (or
+                                devices/device/category.txt).</p>
                              <div class="working-files-list">
                                  ${working.map(f => fileLink(dir, f)).join('')}
                              </div>
