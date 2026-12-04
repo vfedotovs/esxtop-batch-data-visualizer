@@ -17,7 +17,8 @@ from werkzeug.utils import secure_filename
 # The container copies src/ next to app.py without installing the package.
 sys.path.insert(0, str(Path(__file__).parent / 'src'))
 
-from esxtop_visualizer.describe import run_report  # noqa: E402
+from esxtop_visualizer.describe import plan_report_columns, run_report  # noqa: E402
+from esxtop_visualizer.load import CaptureLoad  # noqa: E402
 
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 500 * 1024 * 1024  # 500MB max upload
@@ -148,10 +149,15 @@ def run_analysis(csv_path, analysis_type, output_dir):
     run_dir = os.path.join(output_dir, RUN_DIR_NAME)
 
     try:
+        # One load for every report of this upload: 'both' parses the capture
+        # once, not once per report and category.
+        wanted = [r for r, _title in ANALYSES if analysis_type in (r, 'both')]
+        load = CaptureLoad(str(csv_path))
+        plan_report_columns(load, wanted)
         for report, title in ANALYSES:
             if analysis_type not in (report, 'both'):
                 continue
-            result = run_report(report, str(csv_path), run_dir)
+            result = run_report(report, str(csv_path), run_dir, load=load)
             results['output'] += f"\n{'='*60}\n{title}\n{'='*60}\n"
             results['output'] += result.output
             if not result.success:

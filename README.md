@@ -248,6 +248,23 @@ remain as one-line wrappers so existing commands and Makefile targets keep
 working; the original bash is kept for reference, and for the parity tests,
 in `legacy/bash/`.
 
+### One read of the capture per run
+
+Reading the CSV is the slow step, so each command reads it as few times as it
+can: `category` makes its chart and its table from one read; `stats`,
+`describe` and the web report read every category, and for `--scope both` /
+`all` / the web "both" every report, in one read, not one per category.
+To keep memory bounded a run holds at most `ESXTOP_LOAD_MAX_CELLS` cells
+(columns x rows, default 64 000 000: series are stored as 8-byte doubles, so
+that is about 0.5 GB of samples and under about 1 GB peak for a 1 GB capture),
+so a capture with more than that is read in `ceil(cells / budget)` reads
+instead of one -- a 400 MB capture (about 55 million cells) is read once, a
+1 GB capture (about 143 million) three times; raise the value when memory
+allows, or lower it for a small container. Set
+`ESXTOP_DEBUG_LOAD=1` to print how many reads a run made
+(`[load] 1 data pass over capture.csv: ...`) on stderr. The short pass that
+finds the capture's timestamps for the summary block is not counted.
+
 ## Library Usage
 
 The package can also be used as a Python library:

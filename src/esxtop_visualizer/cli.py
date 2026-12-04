@@ -45,6 +45,7 @@ from typing import List, Optional
 
 from . import describe as lib
 from .extractor import NoSamplesError, extract_and_save
+from .load import debug_enabled
 from .parser import (
     discover_vmdk_categories,
     format_vmdk_categories,
@@ -69,21 +70,32 @@ def _color(args) -> bool:
     return not args.no_color
 
 
+def _load(args) -> lib.CaptureLoad:
+    """The run's one :class:`~esxtop_visualizer.load.CaptureLoad`."""
+    if not getattr(args, "capture_load", None):
+        args.capture_load = lib.CaptureLoad(args.csv)
+    return args.capture_load
+
+
 def _cmd_describe(args) -> int:
     answer = None
     if args.yes or os.environ.get("ESXTOP_NONINTERACTIVE") == "1":
         answer = lambda _prompt: "y"  # noqa: E731
     lib.describe_report(args.csv, sys.stdout, sys.stderr, run_dir=_run_dir(args),
-                        top=args.top, color=_color(args), answer=answer)
+                        top=args.top, color=_color(args), answer=answer,
+                        load=_load(args))
     return 0
 
 
 def _cmd_stats(args) -> int:
     failed = False
+    reports = {"vm": ["describe"], "pdisk": ["describe-pdisk"],
+               "both": ["describe", "describe-pdisk"]}[args.scope]
+    lib.plan_report_columns(_load(args), reports)
     if args.scope in ("vm", "both"):
         try:
             lib.vm_stats_report(args.csv, sys.stdout, sys.stderr, run_dir=_run_dir(args),
-                                top=args.top, color=_color(args))
+                                top=args.top, color=_color(args), load=_load(args))
         except lib.DescribeError as error:
             if args.scope == "vm":
                 raise
@@ -92,7 +104,7 @@ def _cmd_stats(args) -> int:
     if args.scope in ("pdisk", "both"):
         try:
             lib.pdisk_report(args.csv, sys.stdout, sys.stderr, run_dir=_run_dir(args),
-                             top=args.top, color=_color(args))
+                             top=args.top, color=_color(args), load=_load(args))
         except lib.DescribeError as error:
             if args.scope == "pdisk":
                 raise
@@ -153,7 +165,8 @@ def _cmd_category(args) -> int:
 
     category_report(args.csv, args.name, sys.stdout, sys.stderr,
                     output_dir=args.output_dir, lines=args.lines, color=_color(args),
-                    fmt=args.fmt, size=args.size, width=args.width, height=args.height)
+                    fmt=args.fmt, size=args.size, width=args.width, height=args.height,
+                    load=_load(args))
     return 0
 
 
@@ -263,7 +276,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         if args.command not in ("describe", "stats", "all", "category"):
             lib.check_input_file(args.csv)
-        return args.func(args)
+        try:
+            return args.func(args)
+        finally:
+            if getattr(args, "capture_load", None) and debug_enabled():
+                print(args.capture_load.summary(), file=sys.stderr)
     except lib.DescribeError as error:
         sys.stdout.flush()
         _report_error(error)
