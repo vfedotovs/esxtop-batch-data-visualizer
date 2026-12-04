@@ -151,6 +151,67 @@ Override `IMAGE=` to run a published tag instead of a locally built one.
 | `ESXTOP_OUTPUT_RETENTION_HOURS` | `24` | Analysis directories older than this are deleted on each upload. Set to `0` to keep everything (the volume then grows unbounded). |
 | `ESXTOP_OUTPUT_FOLDER` | `/tmp/esxtop_output` | Where per-analysis output directories are created. |
 
+### Using Docker (Interactive HTML Report)
+
+This generates the [interactive HTML report](#interactive-html-report) from a
+capture on the host, inside the container, and serves it to your browser. It
+needs no Python on the host. Use an image built from this checkout; the `make`
+targets and the Compose command below build it.
+
+```sh
+# Serve the report on http://localhost:8080; Ctrl-C stops it
+make docker-serve CSV=/path/to/capture.csv
+
+# On another host port
+make docker-serve CSV=/path/to/capture.csv PORT=9090
+
+# Only write the file, to report/report.html or to REPORT_DIR/report.html
+make docker-html CSV=/path/to/capture.csv
+make docker-html CSV=/path/to/capture.csv REPORT_DIR=report-0155
+```
+
+The same server with plain Docker:
+
+```sh
+docker build -t esxtop-analyzer .
+docker run --rm -p 127.0.0.1:8080:5000 --memory 2g --pids-limit 256 \
+  -v /path/to/capture.csv:/data/capture.csv:ro \
+  esxtop-analyzer \
+  esxtop-viz serve /data/capture.csv /tmp/esxtop_output/report --host 0.0.0.0 --port 5000
+```
+
+Options of `esxtop-viz html`, such as `--top 0` or `--only vm=web01`, can be
+added to the end of this command. The `make` targets have no variable for them.
+For another host port, change `8080` in `-p`.
+
+Or with Docker Compose:
+
+```sh
+ESXTOP_CSV=/path/to/capture.csv docker compose -f docker-compose.report.yml up --build
+
+# On another host port
+ESXTOP_CSV=/path/to/capture.csv ESXTOP_REPORT_PORT=9090 \
+  docker compose -f docker-compose.report.yml up --build
+
+# Remove the stopped container; ESXTOP_CSV must be set here too
+ESXTOP_CSV=/path/to/capture.csv docker compose -f docker-compose.report.yml down
+```
+
+Use an absolute path for the capture with plain Docker and Compose. It is
+mounted read-only and is not copied into the image.
+
+The page is available once the log shows `Serving the report on ...`. The port
+in that message is the one inside the container; open the host port (8080 by
+default) instead. The server runs in the foreground until Ctrl-C or
+`docker stop`. The served report is deleted with the container; use
+`make docker-html` to keep a copy.
+
+> **Note:** the report server has no authentication, and the report contains VM
+> and host names. `--host 0.0.0.0` is needed because Docker cannot forward a
+> published port to a server that listens only on the container's own loopback
+> address. `-p 127.0.0.1:...` is what keeps the report private to your machine:
+> without the `127.0.0.1:`, Docker publishes the port on every host interface.
+
 ### Manual Usage
 
 1. **Collect esxtop batch data** as mentioned [here](https://knowledge.broadcom.com/external/article/370279/collecting-esxtop-batch-data-for-esxi-pe.html)
@@ -260,6 +321,7 @@ implementation (`esxtop_visualizer.describe`). Its CLI is installed as
 | `esxtop-viz iops CAPTURE.csv [RUN_DIR] [--top N] [--lines N]` | Only the VMDK IOPS family (`Commands/sec`, `Reads/sec`, `Writes/sec` and aliases): tables, charts and a missing-counter note. `all` covers it too | n/a |
 | `esxtop-viz all CAPTURE.csv [RUN_DIR] [--no-charts] [--lines N] [--format png|svg] [--size WxH]` | Full run: `stats` for VMs, then for physical disks, then a chart for every VM VMDK category (`make full-run`). See [Full run](#full-run-esxtop-viz-all) | web "both" |
 | `esxtop-viz html CAPTURE.csv [RUN_DIR] [--top N] [--lines N] [--html-points N] [--html-cdn] [--only ...] [--exclude ...]` | Only `report.html`, the interactive Plotly report (see [Interactive HTML report](#interactive-html-report)); refreshes `index.md` when the run directory has one | - |
+| `esxtop-viz serve CAPTURE.csv [RUN_DIR] [--host H] [--port N] [html options]` | Writes `report.html` like `html`, then serves it on `http://127.0.0.1:8080/` until Ctrl-C (see [Interactive HTML report](#interactive-html-report)) | - |
 
 `describe`, `stats` and `all` write the per-run directory described above
 (`RUN_DIR`, else `$ESXTOP_RUN_DIR`, else `<capture>_report_<time>`; `--top N`
@@ -336,6 +398,15 @@ fails with that hint, before doing any work, when plotly is missing.
   `--html-points N` (default 400) is shown as a min/max envelope - the capture is cut into
   `N/2` buckets that each keep their minimum and maximum, so spikes survive - and the
   report header says so; the table figures always use every sample.
+
+`esxtop-viz serve CAPTURE.csv RUN_DIR` takes the same options as `html`, writes the same
+file, then serves it on `http://127.0.0.1:8080/` until Ctrl-C. `--port N` changes the port
+(0 = any free port; the URL is printed) and `--host H` the address. Only the report and
+`/health` are served, never the capture or other files in `RUN_DIR`. There is no
+authentication and the report contains VM and host names, so it listens on this machine
+only by default; use `--host 0.0.0.0` (every interface) only on a trusted network or in a
+container. To run it without installing Python, see
+[Using Docker (Interactive HTML Report)](#using-docker-interactive-html-report).
 
 ### Percentiles, latency flags and CSV/JSON export
 
@@ -414,6 +485,7 @@ esxtop-batch-data-visualizer/
 │   ├── summary.py           # Capture overview (host, samples, time range)
 │   ├── describe.py          # Describe reports (console, web, physical disk)
 │   ├── report.py            # Per-run output directory layout
+│   ├── serve.py             # HTTP server for report.html
 │   ├── cli.py               # esxtop-viz command line
 │   └── visualizer.py        # Plotting
 ├── scripts/                 # CLI tools
@@ -432,7 +504,8 @@ esxtop-batch-data-visualizer/
 ├── benchmarks/              # Capture generator, RSS/time measure, budgets
 ├── app.py                   # Flask web application
 ├── Dockerfile               # Docker build configuration
-├── docker-compose.yml       # Docker Compose configuration
+├── docker-compose.yml       # Docker Compose configuration (web UI)
+├── docker-compose.report.yml # Docker Compose configuration (HTML report)
 ├── Makefile                 # Build automation
 └── pyproject.toml           # Package configuration
 ```
@@ -487,6 +560,7 @@ This allows you to import the package from anywhere while making live edits.
 - [x] Physical Disk SCSI Device analysis (naa.*)
 - [x] VMDK Read/Write latency summary tables
 - [x] VMDK Read/Write IOPS (Commands/sec, Reads/sec, Writes/sec) stats and charts
+- [x] Interactive HTML report from Docker (`make docker-serve`, `make docker-html`, `esxtop-viz serve`)
 
 **Planned:**
 - [ ] Latency threshold alerting - Highlight VMDKs/devices exceeding thresholds (e.g., >20ms warning, >50ms critical) with color-coded output
