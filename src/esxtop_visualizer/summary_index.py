@@ -80,8 +80,11 @@ def write_summary_index(run_dir: str, source: Optional[str] = None) -> str:
         f for f in files
         if f.lower().endswith(STATS_EXTENSION) and f != layout.INDEX_NAME
     ]
+    from .html_report import REPORT_NAME
+
     text = render_summary_index(
         categories, charts=charts, stats=stats, source=source,
+        report=REPORT_NAME if REPORT_NAME in files else None,
     )
     relative = SUMMARY_INDEX_NAME
     with open(os.path.join(run_dir, relative), "w", encoding="utf-8") as handle:
@@ -94,13 +97,21 @@ def render_summary_index(
     charts: Optional[Sequence[str]] = None,
     stats: Optional[Sequence[str]] = None,
     source: Optional[str] = None,
+    report: Optional[str] = None,
 ) -> str:
-    """Build the Markdown body of the summary index."""
+    """Build the Markdown body of the summary index.
+
+    ``report`` is the run's interactive HTML report (#75), when it has one.
+    """
     charts = list(charts or [])
     stats = list(stats or [])
     lines = ["# esxtop-visualizer run summary", ""]
     if source:
         lines.append("Capture: `%s`" % os.path.basename(source))
+        lines.append("")
+    if report:
+        lines.append("Interactive report: %s (open in a browser; no server needed)"
+                     % _md_link(report, report))
         lines.append("")
     lines.append(
         "Min, average and maximum are rolled up across every instance in "

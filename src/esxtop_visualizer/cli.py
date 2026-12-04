@@ -18,6 +18,11 @@ Subcommands (plan.md PM-C.1)::
                                                   stats and charts for every category
     (stats, all) [--percentiles] [--thresholds|--warn-ms N --crit-ms N] [--export csv,json]
                                                   count/p50/p95/p99, WARN/CRIT flags, summary.csv/json
+    (all) [--html] [--html-points N] [--html-cdn]
+                                                  also write report.html (interactive Plotly report)
+    esxtop-viz html     CAPTURE.csv [RUN_DIR] [--top N] [--lines N] [--html-points N]
+                        [--html-cdn] [--only ...] [--exclude ...]
+                                                  only report.html (needs: pip install esxtop-visualizer[html])
     esxtop-viz category CAPTURE.csv NAME [-o DIR] [--lines N]
                         [--format png|svg] [--size WxH]
                                                   chart + MIN/AVG/MAX for one category
@@ -73,6 +78,7 @@ from . import stats_export
 from .extractor import NoSamplesError, extract_and_save
 from .filters import (add_filter_arguments, filters_from_args, resolve_selection,
                       selected_sources)
+from .html_report import DEFAULT_POINTS as DEFAULT_HTML_POINTS
 from .load import debug_enabled
 from .parser import (
     discover_vmdk_categories,
@@ -172,7 +178,41 @@ def _cmd_devices(args) -> int:
     return result.failures.exit_code() if result.failures is not None else 0
 
 
+def _html_options(args):
+    """:class:`HtmlOptions` for ``--html`` / the ``html`` command, or ``None``.
+
+    Fails with a clear message (exit 2) before any work when plotly is missing.
+    """
+    if not getattr(args, "html", False):
+        return None
+    from .html_report import HtmlOptions, HtmlReportError, require_plotly
+
+    try:
+        require_plotly()
+        return HtmlOptions(points=args.html_points, cdn=args.html_cdn)
+    except HtmlReportError as error:
+        raise lib.DescribeError(str(error), exit_code=2) from error
+
+
+def _cmd_html(args) -> int:
+    """Only ``report.html`` (and a refreshed ``index.md`` when the run has one)."""
+    args.html = True
+    options = _html_options(args)
+    selection = None
+    filters = filters_from_args(args)
+    if filters:
+        selection = resolve_selection(args.csv, filters)
+    from .fullrun import render_full_run
+
+    result = render_full_run(args.csv, _run_dir(args), sys.stdout, sys.stderr, top=args.top,
+                             lines=args.lines, load=_load(args), color=_color(args),
+                             sources=selected_sources(selection), html=options,
+                             html_only=True)
+    return result.failures.exit_code()
+
+
 def _cmd_all(args) -> int:
+    html_options = _html_options(args)  # plotly missing: stop before the stats
     args.scope = "both"
     filters = filters_from_args(args)
     selection = None
@@ -203,7 +243,8 @@ def _cmd_all(args) -> int:
                              top=args.top, lines=args.lines, fmt=args.fmt, size=args.size,
                              width=args.width, height=args.height, load=_load(args),
                              workers=args.workers, charts=not args.no_charts,
-                             color=_color(args), sources=selected_sources(selection))
+                             color=_color(args), sources=selected_sources(selection),
+                             html=html_options)
     return 1 if status else result.failures.exit_code()
 
 
@@ -267,6 +308,20 @@ def _cmd_iops(args) -> int:
                 fmt=args.fmt, size=args.size, width=args.width, height=args.height,
                 load=_load(args))
     return 0
+
+
+def _add_html_args(cmd, *, flag: bool = True) -> None:
+    group = cmd.add_argument_group("interactive HTML report (#75; needs the [html] extra)")
+    if flag:
+        group.add_argument("--html", action="store_true",
+                           help="also write report.html: a self-contained interactive "
+                                "Plotly report, linked from index.md")
+    group.add_argument("--html-points", type=int, default=DEFAULT_HTML_POINTS, metavar="N",
+                       help="samples kept per plotted series; longer series become a "
+                            f"min/max envelope (default {DEFAULT_HTML_POINTS})")
+    group.add_argument("--html-cdn", action="store_true",
+                       help="load plotly.js from the CDN instead of inlining its ~4.8 MB "
+                            "(a much smaller file that then needs internet to open)")
 
 
 def _add_workers_arg(cmd) -> None:
@@ -367,6 +422,16 @@ def build_parser() -> argparse.ArgumentParser:
                      help="text stats only, no charts")
     _add_workers_arg(cmd)
     _add_extended_args(cmd)
+    _add_html_args(cmd)
+    add_filter_arguments(cmd)
+
+    cmd = add("html", _cmd_html,
+              "Only the interactive HTML report (report.html) of every category.",
+              writes="run_dir")
+    cmd.add_argument("--lines", type=top_count, default=None, metavar="N",
+                     help="instances plotted when a category opens, highest average "
+                          "first (default 10; 0 = all)")
+    _add_html_args(cmd, flag=False)
     add_filter_arguments(cmd)
 
     cmd = add("devices", _cmd_devices,
@@ -428,7 +493,8 @@ def _report_error(error: Exception) -> None:
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        if args.command not in ("describe", "stats", "all", "category", "devices", "iops"):
+        if args.command not in ("describe", "stats", "all", "category", "devices", "iops",
+                                "html"):
             lib.check_input_file(args.csv)
         try:
             return args.func(args)

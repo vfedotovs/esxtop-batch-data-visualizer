@@ -237,6 +237,7 @@ implementation (`esxtop_visualizer.describe`). Its CLI is installed as
 | `esxtop-viz devices CAPTURE.csv [RUN_DIR] [--top N] [--lines N] [--format png|svg] [--size WxH]` | Full text and chart coverage for physical disks (`naa.*`, `eui.*`, `t10.*`, NVMe; `$ESXTOP_PDISK_PREFIXES`): for every latency (`MilliSec`), IOPS (`Commands/sec`, `Reads/sec`, `Writes/sec`) and throughput (`MBytes Read/sec`, `MBytes Written/sec`) counter in the capture, `devices/<category>.txt` + `.png` for all devices and `devices/<device>/<category>.txt` + `.png` for the `--top` busiest. Other prefixes (`mpx.*`) are reported as skipped. `all` writes the same files | n/a |
 | `esxtop-viz iops CAPTURE.csv [RUN_DIR] [--top N] [--lines N]` | Only the VMDK IOPS family (`Commands/sec`, `Reads/sec`, `Writes/sec` and aliases): tables, charts and a missing-counter note. `all` covers it too | n/a |
 | `esxtop-viz all CAPTURE.csv [RUN_DIR] [--no-charts] [--lines N] [--format png|svg] [--size WxH]` | Full run: `stats` for VMs, then for physical disks, then a chart for every VM VMDK category (`make full-run`). See [Full run](#full-run-esxtop-viz-all) | web "both" |
+| `esxtop-viz html CAPTURE.csv [RUN_DIR] [--top N] [--lines N] [--html-points N] [--html-cdn] [--only ...] [--exclude ...]` | Only `report.html`, the interactive Plotly report (see [Interactive HTML report](#interactive-html-report)); refreshes `index.md` when the run directory has one | - |
 
 `describe`, `stats` and `all` write the per-run directory described above
 (`RUN_DIR`, else `$ESXTOP_RUN_DIR`, else `<capture>_report_<time>`; `--top N`
@@ -289,6 +290,30 @@ charts; `--workers 1` draws in-process. Each job carries only the lines it plots
 and at most two jobs per worker are in flight, so the pool adds a fixed memory cost
 (one matplotlib import per worker), not one per category. A worker that dies is
 replaced (up to 3 times) and its charts are reported as failures.
+
+### Interactive HTML report
+
+`esxtop-viz all CAPTURE.csv RUN_DIR --html` also writes `RUN_DIR/report.html`, one
+self-contained file that opens from disk in any browser (no server) and is linked from
+`index.md`; `esxtop-viz html CAPTURE.csv RUN_DIR` writes only that file. The PNG/SVG
+output is unchanged and is still the default. It needs the optional `html` extra
+(`pip install 'esxtop-visualizer[html]'`; only plotly's bundled plotly.js is used) and
+fails with that hint, before doing any work, when plotly is missing.
+
+- **By category** lists every VMDK category and device counter. Each opens with a zoomable,
+  hoverable chart (the `--lines` highest-average instances, default 10) beside a sortable
+  MIN/AVG/MAX/samples table of *every* instance; tick rows to add or remove lines.
+- **By VM / device** is a tree VM -> VMDK, plus devices, showing all categories of the
+  chosen VM, disk or device together. Charts are drawn when opened, so a run with
+  hundreds of categories stays responsive.
+- Reuses the run's one load and job selection: `--only`/`--exclude` apply, and `--top N`
+  (default 20, 0 = all) is how many instances per category carry chart data (the table
+  still lists all of them, and the by-VM view only shows instances that do).
+- Size: plotly.js is inlined once (about 4.8 MB; `--html-cdn` links it instead for a
+  file of a few hundred KB that then needs internet). A series longer than
+  `--html-points N` (default 400) is shown as a min/max envelope - the capture is cut into
+  `N/2` buckets that each keep their minimum and maximum, so spikes survive - and the
+  report header says so; the table figures always use every sample.
 
 ### Percentiles, latency flags and CSV/JSON export
 
@@ -445,7 +470,7 @@ This allows you to import the package from anywhere while making live edits.
 - [ ] Percentile statistics (P50/P95/P99) - Add percentile latency metrics to summary tables for better tail latency analysis
 - [ ] CSV/JSON export of summary tables - Export latency summaries for Excel analysis or monitoring tool integration
 - [ ] Multi-file comparison - Compare metrics between two esxtop captures (before/after analysis)
-- [ ] Interactive HTML report - Generate standalone HTML with embedded Plotly charts for easy sharing
+- [x] Interactive HTML report (`esxtop-viz all --html`, `esxtop-viz html`) - Generate standalone HTML with embedded Plotly charts for easy sharing
 - [ ] Throughput analysis - Add KB/sec / KBps metrics alongside latency and IOPS
 - [ ] REST API endpoints - Expand web interface with API for automation/CI integration
 - [ ] Support multiple column extraction and chart overlay

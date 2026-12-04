@@ -32,9 +32,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Interactive HTML report (`esxtop-viz all --html`, `esxtop-viz html`, #75);
+# only its bundled plotly.js is used. The core install stays matplotlib-only.
+html = [
+    "plotly>=5.0",
+]
 dev = [
     "pytest>=7.4.0",
     "pytest-cov>=4.1.0",
+    "plotly>=5.0",
 ]
 
 [project.scripts]
