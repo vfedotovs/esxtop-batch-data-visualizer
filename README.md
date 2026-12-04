@@ -231,6 +231,7 @@ implementation (`esxtop_visualizer.describe`). Its CLI is installed as
 | `esxtop-viz stats CAPTURE.csv [RUN_DIR] --scope pdisk` | Physical disk (`naa.*`) driver read/write latency | `scripts/describe_physical_disk.sh` |
 | `esxtop-viz list CAPTURE.csv [--pattern RE] [--categories]` | Header columns, or `vm<TAB>vmdk<TAB>counter` categories | `scripts/find_column_idx.py` |
 | `esxtop-viz chart CAPTURE.csv COLUMN [--scale S] [--format png|svg] [--size WxH]` | Extracts one column and saves `esxtop_col_N.png` (or `.svg`). Min/max/avg reference lines are on by default (`--no-reference-lines` to hide). | `extract` + `plot-save` |
+| `esxtop-viz category CAPTURE.csv NAME [-o DIR] [--lines N] [--format png|svg] [--size WxH]` | One run: `NAME.png` (or `.svg`) chart with a counter-and-unit y-axis (top `N` instances, default 10; no min/max/avg lines, since those would be 3 per instance and hide the data) **and** the MIN/AVG/MAX table, printed and saved as `NAME.txt`. Unknown `NAME` exits 2 with the closest names and writes nothing | `make category CATEGORY=...` |
 | `esxtop-viz all CAPTURE.csv [RUN_DIR]` | `stats` for VMs, then for physical disks | web "both" |
 
 `describe`, `stats` and `all` write the per-run directory described above
@@ -240,7 +241,9 @@ or `$ESXTOP_REPORT_TOP` per-instance files per category). `chart` writes
 `--output-dir DIR` (default: the current directory). `--size WxH` or
 `--width`/`--height` set the figure size in inches (default 12x6). Min, max
 and average are drawn as annotated reference lines unless
-`--no-reference-lines` is given. The three `scripts/describe_*.sh` scripts
+`--no-reference-lines` is given. `category` writes `<category>.<fmt>` and
+`<category>.txt` into `--output-dir DIR` (default: the current directory),
+honouring `--format` and `--size`/`--width`/`--height` too. The three `scripts/describe_*.sh` scripts
 remain as one-line wrappers so existing commands and Makefile targets keep
 working; the original bash is kept for reference, and for the parity tests,
 in `legacy/bash/`.

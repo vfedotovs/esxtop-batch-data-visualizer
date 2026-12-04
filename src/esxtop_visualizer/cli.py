@@ -13,6 +13,9 @@ Subcommands (plan.md PM-C.1)::
                         [--format png|svg] [--size WxH] [--no-reference-lines] [--show]
                                                   extract one column and chart it
     esxtop-viz all      CAPTURE.csv [RUN_DIR]     stats for VMs and physical disks
+    esxtop-viz category CAPTURE.csv NAME [-o DIR] [--lines N]
+                        [--format png|svg] [--size WxH]
+                                                  chart + MIN/AVG/MAX for one category
 
 ``describe``, ``stats`` and ``all`` write their results into one per-run
 directory (layout: :mod:`esxtop_visualizer.report`): ``RUN_DIR``, else
@@ -24,6 +27,10 @@ default 20, 0 = all) sets how many per-instance files each category gets.
 ``--width``/``--height`` set the figure size in inches (default 12x6).
 Min, max and average are drawn as annotated reference lines unless
 ``--no-reference-lines`` is given.
+``category`` writes ``<category>.<fmt>`` (PNG, or SVG with ``--format svg``) and
+``<category>.txt`` into ``--output-dir``, sized by ``--size``/``--width``/``--height``,
+and prints the same MIN/AVG/MAX table ``stats`` prints for that category; an
+unknown NAME exits 2 with the closest names and writes nothing.
 Run as ``esxtop-viz`` once the package is installed, or
 ``python -m esxtop_visualizer`` from a checkout.
 
@@ -141,6 +148,24 @@ def _cmd_chart(args) -> int:
     return 0
 
 
+def _cmd_category(args) -> int:
+    from .category import category_report
+
+    category_report(args.csv, args.name, sys.stdout, sys.stderr,
+                    output_dir=args.output_dir, lines=args.lines, color=_color(args),
+                    fmt=args.fmt, size=args.size, width=args.width, height=args.height)
+    return 0
+
+
+def _add_style_args(cmd, *, output_hint="taken from --output, else png") -> None:
+    """Chart-size and image-format options shared by ``chart`` and ``category``."""
+    cmd.add_argument("--format", dest="fmt", choices=("png", "svg"),
+                     help=f"image format (default: {output_hint})")
+    cmd.add_argument("--width", type=float, help="chart width in inches (default: 12)")
+    cmd.add_argument("--height", type=float, help="chart height in inches (default: 6)")
+    cmd.add_argument("--size", help="chart size as WIDTHxHEIGHT inches (e.g. 12x6)")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="esxtop-viz",
@@ -171,7 +196,7 @@ def build_parser() -> argparse.ArgumentParser:
                                   "(default: $ESXTOP_REPORT_TOP or 20; 0 = all)")
         elif writes == "output_dir":
             cmd.add_argument("-o", "--output-dir", default=".",
-                             help="directory for col_N.data and the chart (default: .)")
+                             help="directory for the chart and its data/stats files (default: .)")
         if writes:
             cmd.add_argument("--no-color", action="store_true",
                              help="no ANSI bold in headings")
@@ -205,11 +230,7 @@ def build_parser() -> argparse.ArgumentParser:
     cmd.add_argument("column", type=int, help="zero-based column index (see `list`)")
     cmd.add_argument("--scale", type=float, default=1.0, help="multiply values by this")
     cmd.add_argument("--output", help="chart path (default: OUTPUT_DIR/esxtop_col_N.png or .svg)")
-    cmd.add_argument("--format", dest="fmt", choices=("png", "svg"),
-                     help="image format (default: taken from --output, else png)")
-    cmd.add_argument("--width", type=float, help="chart width in inches (default: 12)")
-    cmd.add_argument("--height", type=float, help="chart height in inches (default: 6)")
-    cmd.add_argument("--size", help="chart size as WIDTHxHEIGHT inches (e.g. 12x6)")
+    _add_style_args(cmd)
     ref = cmd.add_mutually_exclusive_group()
     ref.add_argument("--reference-lines", dest="reference_lines", action="store_true",
                      help="draw annotated min/max/avg lines (the default)")
@@ -217,6 +238,17 @@ def build_parser() -> argparse.ArgumentParser:
                      help="do not draw min, max and average reference lines")
     cmd.set_defaults(reference_lines=True)
     cmd.add_argument("--show", action="store_true", help="also open an interactive window")
+
+    cmd = add("category", _cmd_category,
+              "Chart one VM VMDK category and print its MIN/AVG/MAX table, in one run.",
+              writes="output_dir")
+    cmd.add_argument("name", metavar="CATEGORY",
+                     help='counter name, e.g. "Average MilliSec/Write" '
+                          "(see `list --categories`)")
+    _add_style_args(cmd, output_hint="png")
+    cmd.add_argument("--lines", type=top_count, default=None, metavar="N",
+                     help="instances drawn on the chart, highest average first "
+                          "(default 10; 0 = all; the table always lists every instance)")
     return parser
 
 
@@ -229,7 +261,7 @@ def _report_error(error: Exception) -> None:
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        if args.command not in ("describe", "stats", "all"):
+        if args.command not in ("describe", "stats", "all", "category"):
             lib.check_input_file(args.csv)
         return args.func(args)
     except lib.DescribeError as error:
