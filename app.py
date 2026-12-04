@@ -30,6 +30,7 @@ app.config['OUTPUT_RETENTION_HOURS'] = float(
 )
 
 ALLOWED_EXTENSIONS = {'csv'}
+ALLOWED_ANALYSIS_TYPES = frozenset({'describe', 'describe-pdisk', 'both'})
 
 # The describe reports write their results into this directory inside each
 # upload's output directory, in the same <vm>/<vmdk>/<category>.txt layout the
@@ -75,6 +76,37 @@ VERSION = read_version()
 
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+
+
+def sanitize_basename(name):
+    """Return a traversal-safe basename, or '' if the name is unusable."""
+    if not name:
+        return ''
+    safe = secure_filename(name)
+    if not safe or safe in {'.', '..'}:
+        return ''
+    return safe
+
+
+def path_inside_root(root, *parts):
+    """
+    Join ``parts`` under ``root`` and return the resolved Path if it stays
+    inside ``root``. Returns None on empty or unsafe components, or if the
+    resolved path would escape ``root``.
+    """
+    root = Path(root).resolve()
+    cleaned = []
+    for part in parts:
+        safe = sanitize_basename(part)
+        if not safe:
+            return None
+        cleaned.append(safe)
+    candidate = root.joinpath(*cleaned).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return None
+    return candidate
 
 
 def ensure_dirs():
@@ -198,15 +230,25 @@ def upload_file():
     if not allowed_file(file.filename):
         return jsonify({'error': 'Only CSV files are allowed'}), 400
 
+    filename = sanitize_basename(file.filename)
+    if not filename or not allowed_file(filename):
+        return jsonify({'error': 'Invalid filename'}), 400
+
     analysis_type = request.form.get('analysis_type', 'both')
+    if analysis_type not in ALLOWED_ANALYSIS_TYPES:
+        allowed = ', '.join(sorted(ALLOWED_ANALYSIS_TYPES))
+        return jsonify({
+            'error': f'Invalid analysis_type. Allowed values: {allowed}'
+        }), 400
 
     # Create unique output directory for this analysis
     output_dir = tempfile.mkdtemp(dir=app.config['OUTPUT_FOLDER'])
 
-    # Save uploaded file
-    filename = secure_filename(file.filename)
-    csv_path = os.path.join(output_dir, filename)
-    file.save(csv_path)
+    csv_path = path_inside_root(output_dir, filename)
+    if csv_path is None:
+        shutil.rmtree(output_dir, ignore_errors=True)
+        return jsonify({'error': 'Invalid filename'}), 400
+    file.save(str(csv_path))
 
     # Run analysis
     results = run_analysis(csv_path, analysis_type, output_dir)
@@ -221,16 +263,14 @@ def upload_file():
 @app.route('/download/<output_dir>/<path:filename>')
 def download_file(output_dir, filename):
     """Download a generated file; ``filename`` may be nested (``report/VM1/...``)."""
-    # Security: every component is reduced to the characters secure_filename
-    # keeps, so neither "..", an absolute path nor a separator survives. The
-    # result links only to files inside the output folder.
-    safe_dir = secure_filename(output_dir)
-    parts = [secure_filename(part) for part in filename.split('/')]
-    if not safe_dir or not all(parts):
+    # Security: every path component is reduced to the characters secure_filename
+    # keeps, so neither "..", an absolute path nor a separator survives, and the
+    # resolved path must stay inside the output folder (symlinks included).
+    file_path = path_inside_root(
+        app.config['OUTPUT_FOLDER'], output_dir, *filename.split('/'))
+    if file_path is None:
         return jsonify({'error': 'File not found'}), 404
-    file_path = os.path.join(app.config['OUTPUT_FOLDER'], safe_dir, *parts)
-
-    if os.path.isfile(file_path):
+    if file_path.is_file():
         return send_file(file_path, as_attachment=True)
     return jsonify({'error': 'File not found'}), 404
 

@@ -34,7 +34,8 @@ The easiest way to use this tool is via the Docker web interface.
 #### Option 1: pull the published image (no build required)
 
 ```sh
-docker run -p 5000:5000 vfedotovsdocker/esxtop-analyzer:2026.8.16
+docker run -p 127.0.0.1:5000:5000 --memory 2g --pids-limit 256 \
+  vfedotovsdocker/esxtop-analyzer:2026.8.16
 ```
 
 Published on Docker Hub as
@@ -53,7 +54,7 @@ docker pull vfedotovsdocker/esxtop-analyzer:latest
 To keep analysis output across container restarts, mount a volume:
 
 ```sh
-docker run -p 5000:5000 \
+docker run -p 127.0.0.1:5000:5000 --memory 2g --pids-limit 256 \
   -v esxtop_output:/tmp/esxtop_output \
   vfedotovsdocker/esxtop-analyzer:2026.8.16
 ```
@@ -66,7 +67,7 @@ docker-compose up -d
 
 # Or build and run manually
 docker build -t esxtop-analyzer .
-docker run -p 5000:5000 esxtop-analyzer
+docker run -p 127.0.0.1:5000:5000 --memory 2g --pids-limit 256 esxtop-analyzer
 ```
 
 Then open http://localhost:5000 in your browser.
@@ -74,6 +75,27 @@ Then open http://localhost:5000 in your browser.
 > **Note:** the web interface has no authentication and accepts uploads up to
 > 500MB. Bind it to localhost or run it on a trusted network — do not expose
 > port 5000 to the internet.
+
+`docker-compose.yml` binds the UI to `127.0.0.1:5000` and caps the container
+at 2g of memory and 256 PIDs. The 2g memory cap leaves headroom for a ~1 GB
+esxtop capture; a run that would exceed it is stopped by Docker instead of
+OOM-killing the host. To change those defaults (for example to analyze
+larger files, or to publish the port on a trusted network), create a
+`docker-compose.override.yml` alongside the compose file (Compose loads it
+automatically) or edit the values in `docker-compose.yml`:
+
+```yaml
+services:
+  esxtop-analyzer:
+    # Publish on all interfaces (only on a trusted network)
+    ports:
+      - "5000:5000"
+    mem_limit: 4g
+    pids_limit: 512
+```
+
+For `docker run`, the equivalent flags are `-p 127.0.0.1:5000:5000`,
+`--memory 2g`, and `--pids-limit 256`.
 
 **Web Interface Features:**
 - Drag-and-drop CSV file upload (up to 500MB)
@@ -421,7 +443,8 @@ esxtop-batch-data-visualizer/
 
 ```sh
 # Install dev dependencies
-pip install -e ".[dev]"
+pip install -e ".[dev]"   # includes flask, so the web tests run
+# (or just the web UI dependencies: pip install -e ".[web]")
 
 # Run tests
 pytest tests/ -v

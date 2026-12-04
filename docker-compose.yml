@@ -5,7 +5,14 @@ services:
       dockerfile: Dockerfile
     container_name: esxtop-analyzer
     ports:
-      - "5000:5000"
+      # Loopback-only by default so the unauthenticated UI is not published
+      # on all interfaces. Override in a compose override file or by editing
+      # this mapping (see README).
+      - "127.0.0.1:5000:5000"
+    # Caps a single analysis run so a large upload cannot exhaust the host.
+    # Override in docker-compose.override.yml; see README for examples.
+    mem_limit: 2g
+    pids_limit: 256
     volumes:
       # Optional: mount a local directory for persistent output
       - esxtop_output:/tmp/esxtop_output

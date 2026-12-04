@@ -475,10 +475,20 @@
             return name.split('/').length > 2;
         }
 
+        function escapeHtml(str) {
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         function fileLink(dir, name) {
             const path = name.split('/').map(encodeURIComponent).join('/');
-            return `<a href="/download/${encodeURIComponent(dir)}/${path}"
-                       target="_blank" rel="noopener">${name}</a>`;
+            const href = "/download/" + encodeURIComponent(dir) + "/" + path;
+            return `<a href="${escapeHtml(href)}"
+                       target="_blank" rel="noopener">${escapeHtml(name)}</a>`;
         }
 
         function renderFiles(files, dir) {
