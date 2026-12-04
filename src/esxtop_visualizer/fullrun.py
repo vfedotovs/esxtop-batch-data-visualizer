@@ -362,6 +362,11 @@ def render_full_run(path: str, run_dir: str, out: TextIO, err: Optional[TextIO] 
     if not charts:
         for _task in tasks():
             pass
+        if os.path.isdir(run_dir):
+            from .summary_index import write_summary_index
+
+            write_summary_index(run_dir, path)
+            layout.write_index(run_dir, path)
         if result.failures and err is not None:
             err.write(result.failures.summary() + "\n")
         return result
@@ -376,7 +381,12 @@ def render_full_run(path: str, run_dir: str, out: TextIO, err: Optional[TextIO] 
     result.workers = getattr(executor, "workers", 1)
 
     out.write(f"Charts written: {len(result.charts)} in {run_dir}\n")
-    if result.charts:
+    if result.charts or os.path.isdir(run_dir):
+        from .summary_index import write_summary_index
+
+        # index.md (#54) is rebuilt from the run directory, so it now links
+        # the charts (VMDK and devices/) and the device tables too.
+        write_summary_index(run_dir, path)
         files = layout.write_index(run_dir, path)
         out.write(f"Index updated ({len(files)} files)\n")
     if result.failures and err is not None:

@@ -221,7 +221,8 @@ def test_all_only_category_keeps_that_category_on_both_sides(tmp_path):
                        "--top", "0")
     assert rc == 0
     paths = _paths(run_dir)
-    category_tables = [p for p in paths if "/" not in p and p != "index.txt"]
+    category_tables = [p for p in paths if "/" not in p
+                       and p not in ("index.txt", "index.md")]
     assert set(category_tables) == {
         "Average_MilliSec_Write.txt",
         "Average_Driver_MilliSec_Write.txt",

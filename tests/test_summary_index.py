@@ -144,3 +144,24 @@ def test_full_run_writes_index_with_known_category_names(tmp_path, capsys):
     # The file listing is rewritten after the summary, so index.md is included.
     listing = (run_dir / "index.txt").read_text()
     assert SUMMARY_INDEX_NAME in listing.splitlines()
+
+
+def test_full_run_index_links_vmdk_and_device_charts_and_tables(tmp_path, monkeypatch):
+    # index.md is rebuilt after the full run's charts (#49, #53), not only
+    # after the text reports.
+    from esxtop_visualizer.cli import main
+    from tests.describe_fixtures import synthetic_capture
+
+    monkeypatch.setenv("ESXTOP_CHART_WORKERS", "1")
+    capture = synthetic_capture(tmp_path / "c.csv", vms=1, rows=10)
+    run = tmp_path / "run"
+    assert main(["all", str(capture), str(run), "--no-color", "--top", "1"]) == 0
+
+    text = (run / "index.md").read_text()
+    assert "(Average_MilliSec_Write.png)" in text
+    assert "(devices/Average_Driver_MilliSec_Write.png)" in text
+    assert "(devices/Average_Driver_MilliSec_Write.txt)" in text
+    row = next(line for line in text.splitlines()
+               if line.startswith("| Average Driver MilliSec/Write | device"))
+    assert "devices/Average_Driver_MilliSec_Write.png" in row
+    assert "index.md" in (run / "index.txt").read_text()

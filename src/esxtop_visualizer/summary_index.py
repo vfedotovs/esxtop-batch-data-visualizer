@@ -183,9 +183,11 @@ def parse_category_table(text: str) -> Optional[Tuple[str, str, List[InstanceSta
 
 def _collect_categories(run_dir: str, files: Sequence[str]) -> List[CategorySummary]:
     found: List[CategorySummary] = []
+    # Category tables: the run root (VMDK categories, the pdisk report) and
+    # devices/ (the full run's physical-disk tables, #53).
     root_tables = [
         f for f in files
-        if "/" not in f.replace("\\", "/")
+        if _is_category_table_path(f)
         and f.lower().endswith(STATS_EXTENSION)
         and f not in {layout.INDEX_NAME, SUMMARY_INDEX_NAME}
     ]
@@ -200,8 +202,16 @@ def _collect_categories(run_dir: str, files: Sequence[str]) -> List[CategorySumm
         if parsed is None:
             continue
         name, kind, rows = parsed
+        if relative.replace("\\", "/").startswith(layout.DEVICES_DIR + "/") and any(
+                f.name == name and f.kind == kind for f in found):
+            continue  # the pdisk report's root table already covers it
         found.append(_summarise_category(name, kind, relative, rows, charts))
     return found
+
+
+def _is_category_table_path(relative: str) -> bool:
+    parts = relative.replace("\\", "/").split("/")
+    return len(parts) == 1 or (len(parts) == 2 and parts[0] == layout.DEVICES_DIR)
 
 
 def _summarise_category(
@@ -237,7 +247,7 @@ def _summarise_category(
         name=name,
         kind=kind,
         table_path=table_path,
-        chart_path=_chart_for(name, table_path, charts),
+        chart_path=_chart_for(name, table_path, charts, kind),
         rows=rows,
         instance_count=len(rows),
         numeric_count=len(numeric),
@@ -248,7 +258,8 @@ def _summarise_category(
     )
 
 
-def _chart_for(name: str, table_path: str, charts: Sequence[str]) -> Optional[str]:
+def _chart_for(name: str, table_path: str, charts: Sequence[str],
+               kind: str = layout.KIND_VMDK) -> Optional[str]:
     stem = os.path.splitext(table_path)[0]
     wanted = {stem + ext for ext in CHART_EXTENSIONS}
     # Prefer a chart sitting next to the category table.
@@ -256,11 +267,22 @@ def _chart_for(name: str, table_path: str, charts: Sequence[str]) -> Optional[st
         if chart in wanted or os.path.splitext(chart)[0] == stem:
             return chart
     safe = layout.safe_component(name)
+    if kind == layout.KIND_DEVICE:
+        # The full run draws device charts under devices/ (#53).
+        device_chart = [c for c in charts if os.path.splitext(c.replace("\\", "/"))[0]
+                        == f"{layout.DEVICES_DIR}/{safe}"]
+        if device_chart:
+            return device_chart[0]
     for chart in charts:
         base = os.path.splitext(os.path.basename(chart))[0]
-        if base == safe:
+        # Never pair a VMDK table with a devices/ chart of the same counter.
+        if base == safe and _in_devices(chart) == (kind == layout.KIND_DEVICE):
             return chart
     return None
+
+
+def _in_devices(chart: str) -> bool:
+    return chart.replace("\\", "/").startswith(layout.DEVICES_DIR + "/")
 
 
 def _category_table(categories: Sequence[CategorySummary]) -> List[str]:
