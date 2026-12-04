@@ -2,12 +2,15 @@
 
 These scripts used to continue after empty grep/awk matches and print empty
 tables with a zero exit status. They must now fail loudly: a clear error on
-stderr and a non-zero exit. Valid input is covered by a before/after check
-in development; this file focuses on the failure cases.
+stderr and a non-zero exit. Valid input must still produce a summary and
+exit 0. The wrappers exec esxtop-viz, which prefers python3 from
+VIRTUAL_ENV or the repo .venv.
 """
 
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -28,7 +31,10 @@ SCRIPTS = {
 VM_SCRIPTS = ("describe_extop", "describe_extop_web")
 
 
-def run_script(script, args, cwd, stdin="y\n"):
+def run_script(script, args, cwd, stdin="y\n", env=None):
+    run_env = os.environ.copy()
+    if env:
+        run_env.update(env)
     return subprocess.run(
         ["bash", str(script), *args],
         cwd=str(cwd),
@@ -36,7 +42,21 @@ def run_script(script, args, cwd, stdin="y\n"):
         text=True,
         input=stdin,
         timeout=300,
+        env=run_env,
     )
+
+
+LATENCY_COLUMNS = [
+    "Virtual Disk(VM0)\\Average MilliSec/Write",
+    "Virtual Disk(VM0:scsi0:0)\\Average MilliSec/Write",
+    "Virtual Disk(VM0)\\Average MilliSec/Read",
+    "Virtual Disk(VM0:scsi0:0)\\Average MilliSec/Read",
+]
+
+PDISK_COLUMNS = [
+    "Physical Disk SCSI Device(naa.60050abcdef)\\Average Driver MilliSec/Read",
+    "Physical Disk SCSI Device(naa.60050abcdef)\\Average Driver MilliSec/Write",
+]
 
 
 def assert_failed_with_error(proc, *needles):
@@ -131,12 +151,82 @@ def test_no_matching_latency_columns_fails_loudly(tmp_path):
     assert_failed_with_error(proc, "no matching columns")
 
 
-def test_header_only_csv_fails_loudly(tmp_path):
+@pytest.mark.parametrize("script_name", VM_SCRIPTS)
+def test_header_only_csv_fails_loudly(tmp_path, script_name):
     workdir = tmp_path / "run"
     workdir.mkdir()
     csv_path = write_csv(tmp_path / "header_only.csv", [
         "Virtual Disk(VM0)\\Average MilliSec/Write",
         "Virtual Disk(VM0:scsi0:0)\\Average MilliSec/Write",
     ], rows=0)
-    proc = run_script(SCRIPTS["describe_extop_web"], [str(csv_path)], workdir)
+    proc = run_script(SCRIPTS[script_name], [str(csv_path)], workdir)
     assert_failed_with_error(proc, "no data points found")
+
+
+@pytest.mark.parametrize("script_name", VM_SCRIPTS)
+def test_valid_vmdk_capture_exits_zero_with_summary(tmp_path, script_name):
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    csv_path = write_csv(tmp_path / "ok.csv", LATENCY_COLUMNS)
+    proc = run_script(SCRIPTS[script_name], [str(csv_path)], workdir)
+    assert proc.returncode == 0, "stdout:\n%s\nstderr:\n%s" % (proc.stdout, proc.stderr)
+    assert "VM0" in proc.stdout
+    assert "scsi0:0" in proc.stdout
+    assert "Average MilliSec/Write" in proc.stdout
+    assert "Average MilliSec/Read" in proc.stdout
+    assert "error" not in proc.stderr.lower()
+
+
+def test_valid_physical_disk_capture_exits_zero_with_summary(tmp_path):
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    csv_path = write_csv(tmp_path / "pdisk.csv", PDISK_COLUMNS)
+    proc = run_script(SCRIPTS["describe_physical_disk"], [str(csv_path)], workdir)
+    assert proc.returncode == 0, "stdout:\n%s\nstderr:\n%s" % (proc.stdout, proc.stderr)
+    assert "naa.60050abcdef" in proc.stdout
+    assert "Average Driver MilliSec/Read" in proc.stdout
+    assert "Average Driver MilliSec/Write" in proc.stdout
+    assert "error" not in proc.stderr.lower()
+
+
+def test_physical_disk_no_matching_latency_columns_fails_loudly(tmp_path):
+    """Devices exist, but the driver-latency counters the script greps for do not."""
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    csv_path = write_csv(
+        tmp_path / "pdisk_no_latency.csv",
+        ["Physical Disk SCSI Device(naa.60050abcdef)\\Commands/sec"],
+    )
+    proc = run_script(SCRIPTS["describe_physical_disk"], [str(csv_path)], workdir)
+    assert_failed_with_error(proc, "no matching columns")
+
+
+@pytest.mark.parametrize("script_name", list(SCRIPTS))
+def test_prefers_virtual_env_python(tmp_path, script_name):
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    marker = tmp_path / "python_used"
+    wrapper = venv_bin / "python3"
+    real = sys.executable
+    wrapper.write_text(
+        "#!/bin/bash\nprintf 'called\\n' >> \"%s\"\nexec \"%s\" \"$@\"\n"
+        % (marker, real),
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+
+    columns = PDISK_COLUMNS if script_name == "describe_physical_disk" else LATENCY_COLUMNS
+    csv_path = write_csv(tmp_path / "ok.csv", columns)
+    proc = run_script(
+        SCRIPTS[script_name],
+        [str(csv_path)],
+        workdir,
+        env={"VIRTUAL_ENV": str(tmp_path / "venv")},
+    )
+    assert proc.returncode == 0, "stdout:\n%s\nstderr:\n%s" % (proc.stdout, proc.stderr)
+    assert marker.exists() and marker.read_text(encoding="utf-8").strip(), (
+        "expected VIRTUAL_ENV/bin/python3 to be invoked\nstdout:\n%s\nstderr:\n%s"
+        % (proc.stdout, proc.stderr)
+    )

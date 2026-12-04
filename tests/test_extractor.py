@@ -60,7 +60,7 @@ def test_extract_column_data_file_not_found():
         extract_column_data("nonexistent_file.csv", 0)
 
 
-from tests.conftest import FIXTURES_DIR  # noqa: E402
+from tests.support.fixture_csvs import FIXTURES_DIR  # noqa: E402
 
 STANDARD_US_CSV = FIXTURES_DIR / "standard_us.csv"
 SHORT_ROWS_CSV = FIXTURES_DIR / "short_rows.csv"

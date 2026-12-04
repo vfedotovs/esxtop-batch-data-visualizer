@@ -1,9 +1,9 @@
 """
 Tests for app.py Flask routes, using the committed fixture CSVs.
 
-The /upload path shells out to bash describe scripts. Those are covered by
-tests/test_describe_extop_web.py; here the subprocess is mocked so the route
-tests stay self-contained and do not require bash/awk.
+/upload runs the describe reports in-process (esxtop_visualizer.describe). Those
+are covered by tests/test_describe_library.py and tests/test_web_run_dir.py;
+here run_analysis is stubbed so the route tests stay fast and self-contained.
 """
 
 import sys
@@ -17,7 +17,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import app as esxtop_app  # noqa: E402
-from tests.conftest import FIXTURES_DIR  # noqa: E402
+from tests.support.fixture_csvs import FIXTURES_DIR  # noqa: E402
 
 STANDARD_US_CSV = FIXTURES_DIR / "standard_us.csv"
 

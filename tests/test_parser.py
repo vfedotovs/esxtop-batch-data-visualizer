@@ -55,7 +55,7 @@ def test_parse_csv_header_file_not_found():
         parse_csv_header("nonexistent_file.csv")
 
 
-from tests.conftest import FIXTURES_DIR  # noqa: E402
+from tests.support.fixture_csvs import FIXTURES_DIR  # noqa: E402
 
 STANDARD_US_CSV = FIXTURES_DIR / "standard_us.csv"
 MILLISECOND_CSV = FIXTURES_DIR / "millisecond_timestamps.csv"
@@ -153,7 +153,7 @@ def test_print_column_info_output(capsys):
 
     print_column_info(column, verbose=False)
     compact = capsys.readouterr().out
-    assert compact == f"Column {column.index} RAW {column.original}' \n"
+    assert compact == f"Column {column.index} RAW {column.original}\n"
 
     print_column_info(column, verbose=True)
     verbose = capsys.readouterr().out

@@ -32,10 +32,28 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Interactive HTML report (`esxtop-viz all --html`, `esxtop-viz html`, #75);
+# only its bundled plotly.js is used. The core install stays matplotlib-only.
+html = [
+    "plotly>=5.0",
+]
+# The Flask web UI (app.py). The container installs these from requirements.txt.
+web = [
+    "flask>=2.3.0",
+    "werkzeug>=2.3.0",
+]
+# CI runs `pip install -e '.[dev]'`; flask is included so the web tests
+# (tests/test_app_security.py, tests/test_web_*.py) run instead of being skipped.
 dev = [
     "pytest>=7.4.0",
     "pytest-cov>=4.1.0",
+    "plotly>=5.0",
+    "flask>=2.3.0",
+    "werkzeug>=2.3.0",
 ]
+
+[project.scripts]
+esxtop-viz = "esxtop_visualizer.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -50,3 +68,6 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+markers = [
+    "nightly: slow ~1 GB benchmark checks; run with ESXTOP_NIGHTLY=1 (see benchmarks/README.md)",
+]

@@ -1,11 +1,14 @@
 """Smoke tests for the Makefile / README Quick Start workflow.
 
-The documented Quick Start was broken in two ways:
+The documented Quick Start was broken in three ways:
 
 * ``make extract`` wrote ``col_<id>.data`` (the extractor default) while
   ``make plot`` / ``make plot-save`` read ``<csv>_col_<id>.data``.
 * ``make find-column`` passed ``--limit 10``, so matches past the first ten
   columns were silently dropped.
+* ``find-column``, ``extract``, and ``plot`` depend on the phony ``venv``
+  target, and ``uv venv`` failed if ``.venv`` already existed, so the
+  documented ``make venv`` then ``make find-column`` sequence failed.
 
 These tests lock the Makefile contract to the README commands and, when GNU
 make is installed, run the Quick Start flow against a committed fixture CSV.
@@ -90,6 +93,19 @@ def test_makefile_find_column_searches_all_columns():
     assert "find_column_idx.py" in recipe
     assert "--limit" not in recipe, (
         "make find-column must search every column, not a --limit window:\n%s"
+        % recipe
+    )
+
+
+def test_makefile_venv_recipe_is_idempotent():
+    """A second make venv (or extract after venv) must not rerun bare uv venv."""
+    recipe = "\n".join(_recipe_for("venv"))
+    assert "uv venv" in recipe
+    assert "uv venv --clear" not in recipe
+    # Recreating the venv only when the interpreter is missing keeps
+    # find-column / extract / plot from failing on an existing .venv.
+    assert "[ ! -x" in recipe or "[ ! -x \"$(PYTHON)\" ]" in recipe, (
+        "make venv must skip uv venv when $(PYTHON) already exists:\n%s"
         % recipe
     )
 
@@ -216,4 +232,71 @@ def test_makefile_quickstart_flow_on_fixture(tmp_path):
     assert saved_by_name.returncode == 0, (
         "make plot-save DATA_FILE=%s failed:\nstdout:\n%s\nstderr:\n%s"
         % (data_file, saved_by_name.stdout, saved_by_name.stderr)
+    )
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")
+def test_makefile_quickstart_venv_then_find_column(tmp_path):
+    """README order: make venv, make venv again, then make find-column.
+
+    The flow test uses ``make -o venv`` so it can inject PYTHON=. This test
+    exercises the real venv prerequisite: a second setup must succeed, and
+    find-column must not fail just because .venv already exists.
+    """
+    workdir = tmp_path / "checkout"
+    workdir.mkdir()
+    shutil.copy2(MAKEFILE, workdir / "Makefile")
+    shutil.copytree(REPO_ROOT / "src", workdir / "src")
+    shutil.copytree(REPO_ROOT / "scripts", workdir / "scripts")
+    shutil.copy2(FIXTURE_CSV, workdir / DEFAULT_CSV_NAME)
+    # Bare venv is enough: find-column only needs the stdlib plus src/.
+    (workdir / "requirements.txt").write_text("", encoding="utf-8")
+
+    def run_make(*args):
+        result = subprocess.run(
+            ["make", *args],
+            cwd=workdir,
+            text=True,
+            capture_output=True,
+            timeout=120,
+        )
+        return result
+
+    first = run_make("venv")
+    assert first.returncode == 0, (
+        "first make venv failed:\nstdout:\n%s\nstderr:\n%s"
+        % (first.stdout, first.stderr)
+    )
+    python_path = workdir / ".venv" / "bin" / "python3"
+    assert python_path.is_file(), "make venv did not create %s" % python_path
+
+    second = run_make("venv")
+    assert second.returncode == 0, (
+        "second make venv failed (must be idempotent):\nstdout:\n%s\nstderr:\n%s"
+        % (second.stdout, second.stderr)
+    )
+
+    found = run_make(
+        "find-column",
+        "CSV_FILE=%s" % DEFAULT_CSV_NAME,
+        "SEARCH_PATTERN=%s" % SEARCH_PATTERN,
+    )
+    assert found.returncode == 0, (
+        "make find-column after make venv failed:\nstdout:\n%s\nstderr:\n%s"
+        % (found.stdout, found.stderr)
+    )
+    combined = found.stdout + "\n" + found.stderr
+    assert "Using existing virtual environment" in combined, (
+        "find-column should reuse the existing venv, not recreate it:\n%s"
+        % combined
+    )
+    matched_ids = []
+    for line in combined.splitlines():
+        if re.search(SEARCH_PATTERN, line):
+            match = re.search(r"Column (\d+) RAW", line)
+            if match:
+                matched_ids.append(int(match.group(1)))
+    assert FIXTURE_WRITE_COL in matched_ids, (
+        "find-column did not report fixture column %d (matches: %s):\n%s"
+        % (FIXTURE_WRITE_COL, matched_ids, found.stdout)
     )

@@ -62,3 +62,14 @@ The new `scripts/visualize_data.py` provides:
 | Default output name | N/A | Auto-generated |
 
 For more information, see the main project README.md.
+
+## bash/ -- the old describe reports
+
+`bash/describe_extop.sh`, `bash/describe_extop_web.sh` and
+`bash/describe_physical_disk.sh` are the bash/awk reports that
+`esxtop_visualizer.describe` replaced (issue #42), as they stood after the
+capture-overview change (#41) with the per-run output directory (#40) merged
+in. They are unchanged apart from resolving helper scripts from
+`../../scripts`, and are kept only so `tests/test_describe_parity.py` can
+prove the Python reports print the same bytes and write the same run
+directory. Do not call them from new code.
