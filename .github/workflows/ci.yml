@@ -30,3 +30,15 @@ jobs:
 
       - name: Run tests
         run: pytest -q
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build -t esxtop-analyzer:ci .
+
+      - name: Smoke-test the image
+        run: scripts/docker_smoke.sh esxtop-analyzer:ci tests/fixtures/standard_us.csv
