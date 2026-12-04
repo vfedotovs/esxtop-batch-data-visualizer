@@ -30,6 +30,11 @@ def capture(tmp_path):
     return synthetic_capture(tmp_path / "capture.csv", vms=2, rows=30)
 
 
+def _vmdk_pngs(run):
+    """Charts outside devices/ (the synthetic capture also has naa.* devices, #53)."""
+    return [p for p in run.rglob("*.png") if p.relative_to(run).parts[0] != "devices"]
+
+
 def _all(capture, run_dir, *extra):
     return main(["all", str(capture), str(run_dir), "--no-color", *extra])
 
@@ -53,8 +58,10 @@ def test_every_category_of_every_vm_gets_stats_and_chart(capture, tmp_path, caps
             base = safe_component(counter)
             assert (run / vm / "rollup" / f"{base}.png").is_file()
     # 7 category charts + 2 VMs x 3 disks x 7 + 2 rollups x 2 instance charts.
-    assert len(list(run.rglob("*.png"))) == 7 + 42 + 4
-    assert "Charts written: 53" in out
+    assert len(_vmdk_pngs(run)) == 7 + 42 + 4
+    devices = list((run / "devices").rglob("*.png"))
+    assert devices and all(p.read_bytes().startswith(PNG) for p in devices)
+    assert f"Charts written: {53 + len(devices)}" in out
     index = (run / "index.txt").read_text()
     assert "Average_MilliSec_Write.png" in index and "VM0/scsi0_0/Reads_sec.png" in index
 
@@ -71,7 +78,8 @@ def test_charts_use_the_per_run_layout_and_no_stray_files(capture, tmp_path):
 def test_top_limits_instance_charts(capture, tmp_path):
     assert _all(capture, tmp_path / "run", "--top", "1") == 0
 
-    instance = [p for p in (tmp_path / "run").rglob("*.png") if p.parent != tmp_path / "run"]
+    run = tmp_path / "run"
+    instance = [p for p in _vmdk_pngs(run) if p.parent != run]
     assert len(instance) == 7
 
 
@@ -125,7 +133,7 @@ def test_one_failing_category_is_skipped_summarised_and_exits_non_zero(
     assert not (run / "Reads_sec.png").exists()
     assert (run / "Writes_sec.png").exists()
     assert (run / "VM0" / "scsi0_0" / "Reads_sec.png").exists()
-    assert len(list(run.rglob("*.png"))) == 52
+    assert len(_vmdk_pngs(run)) == 52
     assert (run / "index.txt").is_file()
 
 
@@ -273,3 +281,39 @@ def test_bad_worker_count_is_a_usage_error(capture, tmp_path, capsys):
     assert rc == 1
     assert "workers" in capsys.readouterr().err
     assert not list((tmp_path / "run").rglob("*.png"))
+
+
+def test_device_charts_and_tables_share_the_run_and_never_collide(capture, tmp_path):
+    run = tmp_path / "run"
+    assert _all(capture, run, "--top", "1") == 0
+
+    # Device charts live under devices/, so a counter VMDKs and devices share
+    # (Commands/sec) could never overwrite the VMDK chart.
+    table = run / "devices" / "Average_Driver_MilliSec_Write.txt"
+    assert table.read_text().startswith("Category: Average Driver MilliSec/Write")
+    assert (run / "devices" / "Average_Driver_MilliSec_Write.png").is_file()
+    assert not (run / "Average_Driver_MilliSec_Write.png").exists()
+    per_device = [p for p in (run / "devices").glob("*/*.png")]
+    assert per_device and all(p.with_suffix(".txt").is_file() for p in per_device)
+
+
+def test_no_charts_still_writes_device_tables(capture, tmp_path):
+    run = tmp_path / "run"
+    assert _all(capture, run, "--no-charts") == 0
+    assert not list(run.rglob("*.png"))
+    assert (run / "devices" / "Average_Driver_MilliSec_Read.txt").is_file()
+
+
+def test_coverage_notes_name_missing_families(tmp_path):
+    path = tmp_path / "c.csv"
+    header = ['"(PDH-CSV 4.0) (UTC)(0)"',
+              '"\\\\h\\Virtual Disk(VMa:scsi0:0)\\Average MilliSec/Read"']
+    rows = [f'"11/01/2026 10:00:{s:02d}","{s}.5"' for s in range(5)]
+    path.write_text("\n".join([",".join(header)] + rows) + "\n")
+    out, err = io.StringIO(), io.StringIO()
+
+    fullrun.coverage_notes(str(path), out, err)
+
+    assert "VMa:scsi0:0: Average MilliSec/Write" in err.getvalue()
+    assert "Missing IOPS counters (not present in this capture): " in out.getvalue()
+    assert "No read throughput counters" in out.getvalue()

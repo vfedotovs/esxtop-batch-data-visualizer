@@ -20,7 +20,7 @@ Subcommands (plan.md PM-C.1)::
                                                   chart + MIN/AVG/MAX for one category
     esxtop-viz devices  CAPTURE.csv [RUN_DIR] [--top N] [--lines N]
                         [--format png|svg] [--size WxH]
-                                                  stats + charts per naa.* device and counter
+                                                  stats + charts per physical disk and counter
     esxtop-viz iops      CAPTURE.csv [RUN_DIR] [--lines N]
                         [--format png|svg] [--size WxH]
                                                   VMDK read/write commands/s (IOPS)
@@ -41,7 +41,8 @@ and prints the same MIN/AVG/MAX table ``stats`` prints for that category; an
 unknown NAME exits 2 with the closest names and writes nothing.
 ``devices`` writes ``devices/<category>.{txt,png}`` and, for the ``--top`` busiest
 devices, ``devices/<device>/<category>.{txt,png}`` for every latency, IOPS and
-throughput counter of the ``naa.*`` devices (eui./t10./NVMe are skipped, see #47).
+throughput counter of the physical disks (``naa.*``/``eui.*``/``t10.*`` by default,
+``$ESXTOP_PDISK_PREFIXES``); ``all`` writes the same files.
 ``iops`` writes IOPS (``Commands/sec``, ``Reads/sec``, ``Writes/sec``) stats
 and charts into the per-run directory, per VMDK per VM, and always reports
 missing IOPS counters rather than skipping them silently.
@@ -130,26 +131,34 @@ def _cmd_stats(args) -> int:
 def _cmd_devices(args) -> int:
     from .devices import device_report
 
-    device_report(args.csv, sys.stdout, sys.stderr, run_dir=_run_dir(args),
-                  top=args.top, lines=args.lines, color=_color(args), fmt=args.fmt,
-                  size=args.size, width=args.width, height=args.height,
-                  load=_load(args))
-    return 0
+    result = device_report(args.csv, sys.stdout, sys.stderr, run_dir=_run_dir(args),
+                           top=args.top, lines=args.lines, color=_color(args), fmt=args.fmt,
+                           size=args.size, width=args.width, height=args.height,
+                           load=_load(args), workers=args.workers)
+    return result.failures.exit_code() if result.failures is not None else 0
 
 
 def _cmd_all(args) -> int:
     args.scope = "both"
     status = _cmd_stats(args)
-    if args.no_charts:
-        return status
-    from .fullrun import render_full_run
+    from .devices import discover_devices, print_inventory
+    from .fullrun import coverage_notes, render_full_run
 
-    # Charts for every VMDK category (#49). A category that fails is logged
-    # and skipped; the run still finishes and exits non-zero.
+    # Which latency/IOPS/throughput counters the VMDKs have (#50-#52), and
+    # which physical disks are covered (#47, #53); header-only.
+    coverage_notes(args.csv, sys.stdout, sys.stderr, color=_color(args))
+    inventory = discover_devices(args.csv)
+    if inventory.devices or inventory.skipped:
+        print_inventory(lib._Writer(sys.stdout, sys.stderr, _color(args)), inventory)
+
+    # Charts for every VMDK category (#49) and every device counter (#53),
+    # plus the device text tables (also with --no-charts). A category that
+    # fails is logged and skipped; the run still finishes and exits non-zero.
     result = render_full_run(args.csv, _run_dir(args), sys.stdout, sys.stderr,
                              top=args.top, lines=args.lines, fmt=args.fmt, size=args.size,
                              width=args.width, height=args.height, load=_load(args),
-                             workers=args.workers)
+                             workers=args.workers, charts=not args.no_charts,
+                             color=_color(args))
     return 1 if status else result.failures.exit_code()
 
 
@@ -213,6 +222,12 @@ def _cmd_iops(args) -> int:
                 fmt=args.fmt, size=args.size, width=args.width, height=args.height,
                 load=_load(args))
     return 0
+
+
+def _add_workers_arg(cmd) -> None:
+    cmd.add_argument("--workers", type=int, default=None, metavar="N",
+                     help="chart worker processes (default: $ESXTOP_CHART_WORKERS, "
+                          "else min(4, CPUs); at most 16; 1 = draw in-process)")
 
 
 def _add_style_args(cmd, *, output_hint="taken from --output, else png") -> None:
@@ -283,17 +298,16 @@ def build_parser() -> argparse.ArgumentParser:
                           "(default 10; 0 = all)")
     cmd.add_argument("--no-charts", action="store_true",
                      help="text stats only, no charts")
-    cmd.add_argument("--workers", type=int, default=None, metavar="N",
-                     help="chart worker processes (default: $ESXTOP_CHART_WORKERS, "
-                          "else min(4, CPUs); at most 16; 1 = draw in-process)")
+    _add_workers_arg(cmd)
 
     cmd = add("devices", _cmd_devices,
-              "Stats and charts for every latency, IOPS and throughput counter of naa.* devices.",
+              "Stats and charts for every latency, IOPS and throughput counter of physical disks.",
               writes="run_dir")
     _add_style_args(cmd, output_hint="png")
     cmd.add_argument("--lines", type=top_count, default=None, metavar="N",
                      help="devices drawn on each cross-device chart, highest average "
                           "first (default 10; 0 = all)")
+    _add_workers_arg(cmd)
 
     cmd = add("list", _cmd_list, "List header columns, or VM VMDK categories.")
     cmd.add_argument("--pattern", help="only columns whose header matches this regex")

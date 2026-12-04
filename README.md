@@ -233,7 +233,8 @@ implementation (`esxtop_visualizer.describe`). Its CLI is installed as
 | `esxtop-viz list CAPTURE.csv [--pattern RE] [--categories]` | Header columns, or `vm<TAB>vmdk<TAB>counter` categories | `scripts/find_column_idx.py` |
 | `esxtop-viz chart CAPTURE.csv COLUMN [--scale S] [--format png|svg] [--size WxH]` | Extracts one column and saves `esxtop_col_N.png` (or `.svg`). Min/max/avg reference lines are on by default (`--no-reference-lines` to hide). | `extract` + `plot-save` |
 | `esxtop-viz category CAPTURE.csv NAME [-o DIR] [--lines N] [--format png|svg] [--size WxH]` | One run: `NAME.png` (or `.svg`) chart with a counter-and-unit y-axis (top `N` instances, default 10; no min/max/avg lines, since those would be 3 per instance and hide the data) **and** the MIN/AVG/MAX table, printed and saved as `NAME.txt`. Unknown `NAME` exits 2 with the closest names and writes nothing | `make category CATEGORY=...` |
-| `esxtop-viz devices CAPTURE.csv [RUN_DIR] [--top N] [--lines N] [--format png|svg] [--size WxH]` | Full text and chart coverage for `naa.*` physical disks: for every latency (`MilliSec`), IOPS (`Commands/sec`, `Reads/sec`, `Writes/sec`) and throughput (`MBytes Read/sec`, `MBytes Written/sec`) counter in the capture, `devices/<category>.txt` + `.png` for all devices and `devices/<device>/<category>.txt` + `.png` for the `--top` busiest. `eui.*`, `t10.*` and NVMe devices are reported as skipped (not covered yet) | n/a |
+| `esxtop-viz devices CAPTURE.csv [RUN_DIR] [--top N] [--lines N] [--format png|svg] [--size WxH]` | Full text and chart coverage for physical disks (`naa.*`, `eui.*`, `t10.*`, NVMe; `$ESXTOP_PDISK_PREFIXES`): for every latency (`MilliSec`), IOPS (`Commands/sec`, `Reads/sec`, `Writes/sec`) and throughput (`MBytes Read/sec`, `MBytes Written/sec`) counter in the capture, `devices/<category>.txt` + `.png` for all devices and `devices/<device>/<category>.txt` + `.png` for the `--top` busiest. Other prefixes (`mpx.*`) are reported as skipped. `all` writes the same files | n/a |
+| `esxtop-viz iops CAPTURE.csv [RUN_DIR] [--top N] [--lines N]` | Only the VMDK IOPS family (`Commands/sec`, `Reads/sec`, `Writes/sec` and aliases): tables, charts and a missing-counter note. `all` covers it too | n/a |
 | `esxtop-viz all CAPTURE.csv [RUN_DIR] [--no-charts] [--lines N] [--format png|svg] [--size WxH]` | Full run: `stats` for VMs, then for physical disks, then a chart for every VM VMDK category (`make full-run`). See [Full run](#full-run-esxtop-viz-all) | web "both" |
 
 `describe`, `stats` and `all` write the per-run directory described above
@@ -261,6 +262,13 @@ one per-run directory:
     <run_dir>/<vm>/rollup/<category>.txt / .png      the VM-level instance
 
 Every counter the capture carries is a category (latency, commands/s, MBytes/s ...).
+Physical disks get the same treatment for every latency, IOPS and throughput counter,
+under `devices/` (`devices/<category>.txt / .png`, `devices/<device>/<category>.txt / .png`),
+so a counter both have (`Commands/sec`) never overwrites the VMDK chart. Before the
+charts, `all` prints a coverage note: VMDKs that have only one latency direction,
+missing IOPS counters (`Commands/sec`, `Reads/sec`, `Writes/sec`), missing read or
+write throughput, and which physical disks are covered or skipped. A missing family is
+named, never silently left out.
 `--no-charts` gives the text only; `--format`, `--size`, `--width`/`--height` style the
 images as for `category`. A category that fails to extract or render is logged and
 skipped, nothing is written for it, the rest of the run finishes, a failure summary

@@ -110,7 +110,7 @@ def test_all_command_emits_latency_charts_for_the_quickstart_two_vmdk_fixture(
             assert png.read_bytes().startswith(PNG) and png.stat().st_size > 1000
             assert f"Category: {counter}" in txt.read_text()
             assert f"Instance: VM0:{vmdk}" in txt.read_text()
-    assert "read/write latency charts" in captured.out
+    assert "Read/write latency: 2 VMDK instances, 0 missing a direction." in captured.out
 
 
 def test_missing_write_on_one_vmdk_is_reported_explicitly(tmp_path):

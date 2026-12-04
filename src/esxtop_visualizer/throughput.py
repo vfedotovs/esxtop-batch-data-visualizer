@@ -349,20 +349,3 @@ def throughput_report(path: str, out: TextIO, err: Optional[TextIO] = None,
         w.line(f"\nResults written to {run_dir} ({len(files)} files)")
     w.line(f"Throughput charts written: {len(result.charts)}")
     return result
-
-
-def attach_throughput_to_full_run(path: str, out: TextIO,
-                                  err: Optional[TextIO] = None,
-                                  run_dir: Optional[str] = None,
-                                  top: Optional[int] = None,
-                                  color: bool = True,
-                                  load: Optional[CaptureLoad] = None) -> int:
-    """Hook for ``esxtop-viz all``: add throughput charts and a coverage note.
-
-    Returns 0. A capture with no throughput counters is still a successful
-    report: the missing directions are printed, not treated as an error.
-    Unexpected parse failures propagate as :class:`describe.DescribeError`.
-    """
-    throughput_report(path, out, err, run_dir=run_dir, top=top,
-                      color=color, load=load)
-    return 0

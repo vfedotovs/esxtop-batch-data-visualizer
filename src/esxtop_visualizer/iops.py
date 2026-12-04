@@ -27,13 +27,12 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, TextIO, Tuple
+from typing import Dict, List, Optional, TextIO, Tuple
 
 from . import describe as lib
 from . import report as layout
-from .extractor import NoSamplesError, TimeSeriesData
 from .load import CaptureLoad
-from .visualizer import resolve_figsize, resolve_output_format, y_axis_label
+from .visualizer import resolve_figsize, resolve_output_format
 
 # Canonical IOPS counters expected on a Virtual Disk, in preferred order.
 EXPECTED_IOPS_COUNTERS: Tuple[str, ...] = (
@@ -221,7 +220,7 @@ def iops_report(
         raise lib.DescribeError("the number of chart lines must be 0 or more")
     try:
         image_format = resolve_output_format(fmt=fmt)
-        figsize = resolve_figsize(size=size, width=width, height=height)
+        resolve_figsize(size=size, width=width, height=height)
     except ValueError as error:
         raise lib.DescribeError(str(error)) from error
 
@@ -238,165 +237,49 @@ def iops_report(
     if not coverage.present:
         return IopsResult(coverage, tables, chart_paths, stats_paths, run_dir)
 
-    counters = [
-        (counter, pairs)
-        for counter, pairs in lib.vm_counter_columns(path)
-        if pairs and is_iops_counter(counter)
-    ]
-    load = load or CaptureLoad(path)
-    load.plan(column for _counter, pairs in counters for column, _instance in pairs)
+    from .fullrun import Job, render_full_run
 
-    for counter, pairs in counters:
-        columns = [column for column, _instance in pairs]
-        w.line(f"\nExtracting {len(columns)} {counter} columns in a single pass...")
-        try:
-            try:
-                series = load.get(columns)
-            except NoSamplesError as error:
-                raise lib.DescribeError(str(error)) from error
-            duplicates = max(ts.duplicates for ts in series.values())
-            if duplicates:
-                w.warn(
-                    f"Warning: {duplicates} rows repeat an earlier timestamp; "
-                    f"the later value replaced the earlier one."
-                )
-            table = lib.CounterTable(counter, lib._rows(series, dict(pairs), "unknown_vmdk"))
-            lib._print_counter_table(w, table)
-            written = layout.write_category_report(
-                run_dir, counter,
-                layout.parse_rows([lib._row_line(r) for r in table.rows]),
-                layout.KIND_VMDK, top,
+    def text(job, series, run) -> bool:
+        """Report hook: the stats table and text files, from the charts' read."""
+        duplicates = max(ts.duplicates for ts in series.values())
+        if duplicates:
+            w.warn(
+                f"Warning: {duplicates} rows repeat an earlier timestamp; "
+                f"the later value replaced the earlier one."
             )
-            stats_paths.extend(os.path.join(run_dir, rel) for rel in written)
-            tables.append(table)
-            drawn = _write_iops_charts(
-                run_dir, counter, table, series, top, lines, image_format, figsize,
+        table = lib.CounterTable(job.category,
+                                 lib._rows(series, dict(job.pairs), "unknown_vmdk"))
+        lib._print_counter_table(w, table)
+        written = layout.write_category_report(
+            run_dir, job.category,
+            layout.parse_rows([lib._row_line(r) for r in table.rows]),
+            layout.KIND_VMDK, top,
+        )
+        stats_paths.extend(os.path.join(run_dir, rel) for rel in written)
+        tables.append(table)
+        if not any(row.average is not None for row in table.rows):
+            w.line(
+                f"No numeric samples for '{job.category}'; "
+                f"no IOPS chart written for this counter."
             )
-            if not drawn:
-                w.line(
-                    f"No numeric samples for '{counter}'; "
-                    f"no IOPS chart written for this counter."
-                )
-            else:
-                chart_paths.extend(drawn)
-        except lib.DescribeError as error:
-            w.line(f"Skipping IOPS counter '{counter}': {error}")
-            continue
-        finally:
-            load.release(columns)
+            return False
+        return True
+
+    def jobs(_path: str) -> List[Job]:
+        return [Job(counter, pairs, report=text, skip_empty=True)
+                for counter, pairs in lib.vm_counter_columns(path)
+                if pairs and is_iops_counter(counter)]
+
+    # Charts come from the full run (#49), limited to the IOPS family, so
+    # `iops` and `all` draw the same files the same way.
+    run = render_full_run(path, run_dir, out, err, top=top, lines=lines,
+                          fmt=image_format, size=size, width=width, height=height,
+                          load=load, sources=[jobs], color=color)
+    chart_paths.extend(os.path.join(run_dir, rel) for rel in run.charts)
+    for failure in run.failures.failures:
+        w.line(f"Skipping IOPS counter '{failure.label}': {failure.reason}")
 
     if chart_paths or stats_paths:
         files = layout.write_index(run_dir, path)
         w.line(f"\nIOPS results written to {run_dir} ({len(files)} files)")
     return IopsResult(coverage, tables, chart_paths, stats_paths, run_dir)
-
-
-def _write_iops_charts(
-    run_dir: str,
-    counter: str,
-    table: lib.CounterTable,
-    series: Dict[int, TimeSeriesData],
-    top: int,
-    lines: int,
-    fmt: str,
-    figsize: Tuple[float, float],
-) -> List[str]:
-    """Write the category overlay and the ``top`` per-instance IOPS charts."""
-    drawable = [row for row in table.rows if row.average is not None]
-    if not drawable:
-        return []
-    drawable.sort(key=lambda row: row.average, reverse=True)
-
-    written: List[str] = []
-    taken: Dict[str, int] = {}
-    chosen = drawable[:lines] if lines else drawable
-    relative = _unique(layout.category_path(counter, fmt), taken)
-    target = os.path.join(run_dir, relative)
-    os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
-    _plot_category(target, counter, chosen, series, len(drawable), fmt, figsize)
-    written.append(target)
-
-    limit = top if top else len(drawable)
-    for row in drawable[:limit]:
-        relative = _unique(
-            layout.instance_path(row.name, counter, fmt, layout.KIND_VMDK), taken,
-        )
-        target = os.path.join(run_dir, relative)
-        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
-        _plot_instance(target, counter, row.name, series[row.column], fmt, figsize)
-        written.append(target)
-    return written
-
-
-def _unique(relative: str, taken: Dict[str, int]) -> str:
-    """Never let two raw names that sanitise alike overwrite one chart."""
-    if relative not in taken:
-        taken[relative] = 1
-        return relative
-    base, ext = os.path.splitext(relative)
-    taken[relative] += 1
-    return f"{base}-{taken[relative]}{ext}"
-
-
-def _plot_category(
-    path: str,
-    counter: str,
-    rows: Sequence[lib.LatencyRow],
-    series: Dict[int, TimeSeriesData],
-    total: int,
-    fmt: str,
-    figsize: Tuple[float, float],
-) -> None:
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.figure import Figure
-
-    figure = Figure(figsize=figsize)
-    FigureCanvasAgg(figure)
-    axes = figure.subplots()
-    for row in rows:
-        data = series[row.column].data
-        axes.plot(
-            list(data.keys()),
-            [float("nan") if v is None else v for v in data.values()],
-            label=row.name,
-        )
-    shown = len(rows)
-    suffix = "" if shown == total else f" (top {shown} of {total} instances by average)"
-    axes.set_title(counter + suffix)
-    axes.set_xlabel("Timestamp")
-    axes.set_ylabel(y_axis_label(counter=counter))
-    axes.grid(True)
-    axes.legend(fontsize="small")
-    for label in axes.get_xticklabels():
-        label.set_rotation(45)
-    figure.tight_layout()
-    figure.savefig(path, format=fmt, dpi=100)
-
-
-def _plot_instance(
-    path: str,
-    counter: str,
-    instance: str,
-    series: TimeSeriesData,
-    fmt: str,
-    figsize: Tuple[float, float],
-) -> None:
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.figure import Figure
-
-    figure = Figure(figsize=figsize)
-    FigureCanvasAgg(figure)
-    axes = figure.subplots()
-    data = series.data
-    axes.plot(
-        list(data.keys()),
-        [float("nan") if v is None else v for v in data.values()],
-    )
-    axes.set_title(f"{counter}: {instance}")
-    axes.set_xlabel("Timestamp")
-    axes.set_ylabel(y_axis_label(counter=counter))
-    axes.grid(True)
-    for label in axes.get_xticklabels():
-        label.set_rotation(45)
-    figure.tight_layout()
-    figure.savefig(path, format=fmt, dpi=100)

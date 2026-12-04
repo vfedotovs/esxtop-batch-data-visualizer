@@ -45,16 +45,43 @@ from .load import CaptureLoad
 
 
 @dataclass
+class RunContext:
+    """What a :attr:`Job.report` hook may use: the run directory, ``top`` and output."""
+
+    path: str
+    run_dir: str
+    top: int
+    writer: "lib._Writer"
+
+
+@dataclass
 class Job:
-    """One category to chart: a counter and the ``(column, instance)`` pairs."""
+    """One category to chart: a counter and the ``(column, instance)`` pairs.
+
+    ``chart_dir`` is the directory (relative to the run directory) of the
+    all-instances chart: ``""`` for VMDK categories, ``devices`` for
+    physical-disk devices (#53), so a counter both have (``Commands/sec``)
+    cannot overwrite the other's chart. ``report`` is an optional hook called
+    with the job's series before its charts are queued (the device text
+    tables use it, so text and charts share one read); it returns ``False``
+    when there is nothing to chart. A ``skip_empty`` job without samples is
+    warned about and skipped instead of failing the run.
+    """
 
     category: str
     pairs: List[Tuple[int, str]]
     kind: str = layout.KIND_VMDK
+    chart_dir: str = ""
+    report: Optional[Callable[["Job", dict, RunContext], bool]] = None
+    skip_empty: bool = False
 
     @property
     def label(self) -> str:
-        return self.category
+        return f"{self.chart_dir}/{self.category}" if self.chart_dir else self.category
+
+    @property
+    def default_name(self) -> str:
+        return "unknown_device" if self.kind == layout.KIND_DEVICE else "unknown_vmdk"
 
 
 @dataclass
@@ -136,12 +163,21 @@ def vmdk_jobs(path: str) -> List[Job]:
     return [Job(counter, pairs) for counter, pairs in lib.vm_counter_columns(path) if pairs]
 
 
-#: Where jobs come from; append a source to chart more kinds of instance (#53).
-SOURCES: List[Callable[[str], List[Job]]] = [vmdk_jobs]
+def device_jobs(path: str) -> List[Job]:
+    """One job per latency/IOPS/throughput counter of the physical disk devices (#53)."""
+    from .devices import device_jobs as jobs
+
+    return jobs(path)
 
 
-def collect_jobs(path: str, select: Optional[Callable[[Job], bool]] = None) -> List[Job]:
-    jobs = [job for source in SOURCES for job in source(path)]
+#: Where jobs come from: VM VMDK categories, then physical-disk devices (#53).
+SOURCES: List[Callable[[str], List[Job]]] = [vmdk_jobs, device_jobs]
+
+
+def collect_jobs(path: str, select: Optional[Callable[[Job], bool]] = None,
+                 sources: Optional[Sequence[Callable[[str], List[Job]]]] = None) -> List[Job]:
+    jobs = [job for source in (SOURCES if sources is None else sources)
+            for job in source(path)]
     return [job for job in jobs if select is None or select(job)]
 
 
@@ -225,7 +261,7 @@ def _job_tasks(job: Job, series, run_dir: str, top: int, lines: int, fmt: str,
     be released before its charts are drawn.
     """
     names = dict(job.pairs)
-    rows = lib._rows(series, names, "unknown_vmdk")
+    rows = lib._rows(series, names, job.default_name)
     drawable = sorted((r for r in rows if r.average is not None),
                       key=lambda r: r.average, reverse=True)
     if not drawable:
@@ -234,12 +270,13 @@ def _job_tasks(job: Job, series, run_dir: str, top: int, lines: int, fmt: str,
     timeline = list(series[drawable[0].column].timestamps())
     taken: Dict[str, int] = {}
     chosen = drawable[:lines] if lines else drawable
-    tasks = [Task(job.label, _unique(layout.category_path(job.category, fmt), taken), run_dir,
+    category_chart = os.path.join(job.chart_dir, layout.category_path(job.category, fmt))
+    tasks = [Task(job.label, _unique(category_chart, taken), run_dir,
                   job.category, chosen, timeline, [series[r.column].values() for r in chosen],
                   total=len(drawable), fmt=fmt, figsize=figsize)]
     for row in drawable[:top if top else len(drawable)]:
         relative = _unique(layout.instance_path(row.name, job.category, fmt, job.kind), taken)
-        tasks.append(Task(f"{job.label} [{row.name}]", relative, run_dir, job.category, [row],
+        tasks.append(Task(f"{job.category} [{row.name}]", relative, run_dir, job.category, [row],
                           timeline, [series[row.column].values()], fmt=fmt, figsize=figsize,
                           instance=row.name))
     return tasks
@@ -253,6 +290,8 @@ def render_full_run(path: str, run_dir: str, out: TextIO, err: Optional[TextIO] 
                     select: Optional[Callable[[Job], bool]] = None,
                     executor: Optional[Executor] = None,
                     workers: Optional[int] = None,
+                    sources: Optional[Sequence[Callable[[str], List[Job]]]] = None,
+                    charts: bool = True, color: bool = False,
                     ) -> FullRunResult:
     """Chart every category into ``run_dir``; never raises for one bad category.
 
@@ -261,6 +300,8 @@ def render_full_run(path: str, run_dir: str, out: TextIO, err: Optional[TextIO] 
     the instances drawn on a category chart (default 10, 0 = all). Charts are
     drawn by ``executor`` (default: the bounded worker pool with ``workers``),
     which is called once with a lazy stream of every category's tasks.
+    ``sources`` replaces :data:`SOURCES`; with ``charts=False`` only the jobs'
+    :attr:`Job.report` hooks run (the text of a ``--no-charts`` run).
 
     Raises:
         DescribeError: only for unusable input or options (no capture, bad
@@ -280,23 +321,36 @@ def render_full_run(path: str, run_dir: str, out: TextIO, err: Optional[TextIO] 
         raise lib.DescribeError(str(error)) from error
 
     result = FullRunResult()
-    jobs = collect_jobs(path, select)
+    jobs = collect_jobs(path, select, sources)
+    if not charts:
+        jobs = [job for job in jobs if job.report is not None]
     result.categories = len(jobs)
     if not jobs:
         return result
     load = load or CaptureLoad(path)
     load.plan(column for job in jobs for column, _instance in job.pairs)
-    out.write(f"\nCharting {len(jobs)} categories...\n")
+    writer = lib._Writer(out, err, color)
+    context = RunContext(path, run_dir, top, writer)
+    if charts:
+        out.write(f"\nCharting {len(jobs)} categories...\n")
 
     def tasks() -> Iterator[Task]:
         for job in jobs:
             columns = [column for column, _instance in job.pairs]
+            batch: List[Task] = []
             try:
                 try:
                     series = load.get(columns)
                 except NoSamplesError as error:
+                    if job.skip_empty:
+                        writer.warn(f"Warning: no numeric samples for '{job.label}'; skipped.")
+                        continue
                     raise lib.DescribeError(str(error)) from error
-                batch = _job_tasks(job, series, run_dir, top, lines, image_format, figsize)
+                if job.report is not None and job.report(job, series, context) is False:
+                    continue
+                if charts:
+                    batch = _job_tasks(job, series, run_dir, top, lines, image_format,
+                                       figsize)
             except Exception as error:  # noqa: BLE001 - log, skip, carry on (PM-3.11)
                 result.failures.record(job.label, error)
                 continue
@@ -304,6 +358,13 @@ def render_full_run(path: str, run_dir: str, out: TextIO, err: Optional[TextIO] 
                 series = None
                 load.release(columns)
             yield from batch
+
+    if not charts:
+        for _task in tasks():
+            pass
+        if result.failures and err is not None:
+            err.write(result.failures.summary() + "\n")
+        return result
 
     for outcome in executor(tasks()):
         if outcome.error is not None:
@@ -321,3 +382,38 @@ def render_full_run(path: str, run_dir: str, out: TextIO, err: Optional[TextIO] 
     if result.failures and err is not None:
         err.write(result.failures.summary() + "\n")
     return result
+
+
+def coverage_notes(path: str, out: TextIO, err: Optional[TextIO] = None,
+                   color: bool = False) -> None:
+    """What the full run covers per counter family, and what the capture lacks.
+
+    Header-only (no samples are read). The charts themselves come from
+    :func:`render_full_run`, which already charts every VMDK category; this
+    names the latency directions (#50), IOPS counters (#51) and throughput
+    directions (#52) that are missing, so an absent family is reported rather
+    than silently producing no chart.
+    """
+    from .iops import format_iops_coverage, iops_coverage
+    from .throughput import _print_coverage, discover_throughput
+    from .vmdk_latency import _missing_directions, latency_categories
+
+    w = lib._Writer(out, err, color)
+    w.line()
+    w.line(w.bold("VMDK coverage (latency, IOPS, throughput)"))
+    w.line("-" * 41)
+    categories = latency_categories(path)
+    if not categories:
+        w.line("No Virtual Disk read/write latency counters "
+               "(Average MilliSec/Read, Average MilliSec/Write) in this capture.")
+    else:
+        missing = _missing_directions(categories)
+        w.line(f"Read/write latency: {len({(c.vm, c.vmdk) for c in categories})} "
+               f"VMDK instances, {len(missing)} missing a direction.")
+        if missing:
+            w.warn("Missing latency counters (reported, not charted):")
+            for item in missing:
+                w.warn(f"  {item.instance or item.vm}: {item.counter}")
+    for line in format_iops_coverage(iops_coverage(path)):
+        w.line(line)
+    _print_coverage(w, discover_throughput(path)[0])

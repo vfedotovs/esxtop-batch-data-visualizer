@@ -24,6 +24,9 @@ LATENCY = ("Average Driver MilliSec/Read", "Average Driver MilliSec/Write",
 IOPS = ("Commands/sec", "Reads/sec", "Writes/sec")
 THROUGHPUT = ("MBytes Read/sec", "MBytes Written/sec")
 NAA = ("naa.6005A", "naa.6005B", "naa.6005C")
+#: Covered since #47 (default prefixes naa./eui./t10.); mpx.* stays skipped.
+OTHERS = ("eui.0025B5", "t10.ATA_disk")
+COVERED = tuple(sorted(NAA + OTHERS))
 
 
 def _col(category, counter):
@@ -68,7 +71,8 @@ def _run(capture, tmp_path, **kwargs):
 
 def test_prefix_and_family_rules():
     assert is_covered_device("naa.6005A") and is_covered_device("NAA.6005A")
-    assert not any(is_covered_device(n) for n in ("eui.1", "t10.x", "mpx.v", "nvme0"))
+    assert is_covered_device("eui.1") and is_covered_device("t10.NVMe____x")
+    assert not any(is_covered_device(n) for n in ("mpx.v", "nvme0"))
     assert {counter_family(c) for c in LATENCY} == {"latency"}
     assert {counter_family(c) for c in IOPS} == {"iops"}
     assert {counter_family(c) for c in THROUGHPUT} == {"throughput"}
@@ -77,12 +81,13 @@ def test_prefix_and_family_rules():
 
 def test_discovery_covers_naa_and_reports_skipped(capture):
     inventory = discover_devices(str(capture))
-    assert inventory.devices == sorted(NAA)
-    assert inventory.skipped == ["eui.0025B5", "mpx.vmhba32", "t10.ATA_disk"]
+    assert inventory.devices == list(COVERED)
+    assert inventory.skipped == ["mpx.vmhba32"]
     assert [c.counter for c in inventory.counters] == sorted(LATENCY) + sorted(IOPS) \
         + sorted(THROUGHPUT)
-    assert all(len(c.pairs) == 3 for c in inventory.counters)
-    assert all(d in NAA for c in inventory.counters for _col_idx, d in c.pairs)
+    assert all(len(c.pairs) == (5 if c.counter == "Average Driver MilliSec/Read" else 3)
+               for c in inventory.counters)
+    assert all(d in COVERED for c in inventory.counters for _col_idx, d in c.pairs)
 
 
 def test_every_device_gets_stats_and_chart_per_counter(capture, tmp_path):
@@ -98,7 +103,8 @@ def test_every_device_gets_stats_and_chart_per_counter(capture, tmp_path):
             assert png.read_bytes().startswith(PNG), (device, counter)
             text = txt.read_text()
             assert f"Instance: {device}" in text and f"Category: {counter}" in text
-    assert result.charts == len(counters) * (1 + len(NAA))
+    # eui./t10. devices carry one counter each (Average Driver MilliSec/Read).
+    assert result.charts == len(counters) * (1 + len(NAA)) + len(OTHERS)
 
 
 def test_cross_device_table_and_chart(capture, tmp_path):
@@ -130,10 +136,10 @@ def test_non_naa_devices_are_reported_not_claimed(capture, tmp_path):
     out = io.StringIO()
     device_report(str(capture), out, run_dir=str(tmp_path / "run"), color=False)
     text = out.getvalue()
-    assert "Skipped 3 physical disk devices that are not naa.*" in text
-    assert "#47" in text
+    assert "Skipped 1 physical disk devices that are not naa.*/eui.*/t10.*" in text
+    assert "ESXTOP_PDISK_PREFIXES" in text
     run = tmp_path / "run" / "devices"
-    assert sorted(p.name for p in run.iterdir() if p.is_dir()) == sorted(NAA)
+    assert sorted(p.name for p in run.iterdir() if p.is_dir()) == list(COVERED)
 
 
 def test_latency_files_match_the_pdisk_report(capture, tmp_path):
@@ -171,9 +177,9 @@ def test_svg_format_and_size(capture, tmp_path):
 
 def test_no_naa_devices_is_an_error_and_writes_nothing(tmp_path):
     cap = synthetic_capture(tmp_path / "vm.csv", vms=1, rows=5)
-    text = cap.read_text().replace("naa.", "eui.")
+    text = cap.read_text().replace("naa.", "mpx.")
     cap.write_text(text)
-    with pytest.raises(lib.DescribeError, match=r"no physical disk SCSI devices \(naa"):
+    with pytest.raises(lib.DescribeError, match=r"no physical disk devices \(naa"):
         _run(cap, tmp_path)
     assert not (tmp_path / "run").exists()
 
@@ -204,7 +210,7 @@ def test_cli_devices_command(capture, tmp_path, capsys):
     rc = main(["devices", str(capture), str(run), "--top", "2", "--no-color"])
     out = capsys.readouterr().out
     assert rc == 0
-    assert "Physical Disk SCSI Device Coverage (naa.*)" in out
+    assert "Physical Disk Device Coverage (naa.*/eui.*/t10.*)" in out
     assert (run / "devices" / "naa.6005C" / "MBytes_Read_sec.png").exists()
     assert "devices/" in (run / "index.txt").read_text()
 
@@ -212,10 +218,22 @@ def test_cli_devices_command(capture, tmp_path, capsys):
 def test_cli_devices_without_naa_exits_1(tmp_path, capsys):
     cap = tmp_path / "vm.csv"
     synthetic_capture(cap, vms=1, rows=4)
-    cap.write_text(cap.read_text().replace("naa.", "t10."))
+    cap.write_text(cap.read_text().replace("naa.", "mpx."))
     assert main(["devices", str(cap), str(tmp_path / "r"), "--no-color"]) == 1
-    assert "no physical disk SCSI devices" in capsys.readouterr().err
+    assert "no physical disk devices" in capsys.readouterr().err
 
 
-def test_default_prefixes_are_naa_only():
-    assert devices.DEVICE_PREFIXES == ("naa.",)
+def test_default_prefixes_follow_the_pdisk_report(monkeypatch):
+    # One rule for the pdisk tables (#47) and device coverage (#53).
+    assert devices.device_prefixes() == lib.DEFAULT_PDISK_PREFIXES == ("naa.", "eui.", "t10.")
+    monkeypatch.setenv(lib.PDISK_PREFIXES_ENV, "naa.")
+    assert devices.device_prefixes() == ("naa.",)
+    assert not is_covered_device("eui.1")
+
+
+def test_nvme_device_category_is_covered(tmp_path):
+    cap = device_capture(tmp_path / "n.csv", others=())
+    cap.write_text(cap.read_text().replace(
+        "Physical Disk SCSI Device(naa.6005A)", "Physical Disk NVMe Device(t10.NVMe____A)"))
+    inventory = discover_devices(str(cap))
+    assert "t10.NVMe____A" in inventory.devices
