@@ -23,6 +23,9 @@ Subcommands (plan.md PM-C.1)::
     esxtop-viz html     CAPTURE.csv [RUN_DIR] [--top N] [--lines N] [--html-points N]
                         [--html-cdn] [--only ...] [--exclude ...]
                                                   only report.html (needs: pip install esxtop-visualizer[html])
+    esxtop-viz serve    CAPTURE.csv [RUN_DIR] [--host H] [--port N] [html options]
+                                                  write report.html as `html` does, then serve it
+                                                  (default http://127.0.0.1:8080/)
     esxtop-viz category CAPTURE.csv NAME [-o DIR] [--lines N]
                         [--format png|svg] [--size WxH]
                                                   chart + MIN/AVG/MAX for one category
@@ -58,6 +61,10 @@ unknown NAME exits 2 with the closest names and writes nothing.
 devices, ``devices/<device>/<category>.{txt,png}`` for every latency, IOPS and
 throughput counter of the physical disks (``naa.*``/``eui.*``/``t10.*`` by default,
 ``$ESXTOP_PDISK_PREFIXES``); ``all`` writes the same files.
+``serve`` takes every option of ``html`` and serves only the report it just
+wrote, until Ctrl-C or SIGTERM. There is no authentication: anyone who can
+reach ``--host``/``--port`` can read the report. Categories that failed are
+listed and the rest is served; without a report it exits non-zero.
 ``iops`` writes IOPS (``Commands/sec``, ``Reads/sec``, ``Writes/sec``) stats
 and charts into the per-run directory, per VMDK per VM, and always reports
 missing IOPS counters rather than skipping them silently.
@@ -71,10 +78,10 @@ Run as ``esxtop-viz`` once the package is installed, or
 import argparse
 import os
 import sys
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, Optional
 
 from . import describe as lib
-from . import stats_export
+from . import serve, stats_export
 from .extractor import NoSamplesError, extract_and_save
 from .filters import (add_filter_arguments, filters_from_args, resolve_selection,
                       selected_sources)
@@ -86,6 +93,9 @@ from .parser import (
     parse_csv_header,
     print_column_info,
 )
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .fullrun import FullRunResult
 
 
 def _run_dir(args) -> str:
@@ -194,8 +204,8 @@ def _html_options(args):
         raise lib.DescribeError(str(error), exit_code=2) from error
 
 
-def _cmd_html(args) -> int:
-    """Only ``report.html`` (and a refreshed ``index.md`` when the run has one)."""
+def _write_html(args) -> "FullRunResult":
+    """Write only ``report.html`` (and refresh ``index.md`` when the run has one)."""
     args.html = True
     options = _html_options(args)
     selection = None
@@ -204,11 +214,32 @@ def _cmd_html(args) -> int:
         selection = resolve_selection(args.csv, filters)
     from .fullrun import render_full_run
 
-    result = render_full_run(args.csv, _run_dir(args), sys.stdout, sys.stderr, top=args.top,
-                             lines=args.lines, load=_load(args), color=_color(args),
-                             sources=selected_sources(selection), html=options,
-                             html_only=True)
-    return result.failures.exit_code()
+    return render_full_run(args.csv, _run_dir(args), sys.stdout, sys.stderr, top=args.top,
+                           lines=args.lines, load=_load(args), color=_color(args),
+                           sources=selected_sources(selection), html=options,
+                           html_only=True)
+
+
+def _cmd_html(args) -> int:
+    return _write_html(args).failures.exit_code()
+
+
+def _cmd_serve(args) -> int:
+    """``html``, then serve the report this run wrote until SIGINT or SIGTERM."""
+    result = _write_html(args)
+    # Not "does the file exist": RUN_DIR may hold the report of an earlier run.
+    if result.html is None:
+        if result.failures:  # already listed on stderr
+            return result.failures.exit_code()
+        raise lib.DescribeError("nothing to serve: no VMDK or physical disk counters "
+                                f"to report in '{args.csv}'")
+    sys.stdout.flush()  # a container log shows it now, not when the server stops
+    try:
+        return serve.serve_report(os.path.join(_run_dir(args), result.html),
+                                  host=args.host, port=args.port)
+    except OSError as error:
+        raise lib.DescribeError(f"cannot serve on {args.host}:{args.port}: "
+                                f"{error.strerror or error}") from error
 
 
 def _cmd_all(args) -> int:
@@ -377,6 +408,15 @@ def build_parser() -> argparse.ArgumentParser:
             raise argparse.ArgumentTypeError("must be 0 or more")
         return value
 
+    def port_number(text):
+        try:
+            value = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not a whole number: {text!r}")
+        if not 0 <= value <= 65535:
+            raise argparse.ArgumentTypeError("must be 0 to 65535")
+        return value
+
     def add(name, func, help_text, writes=None):
         cmd = sub.add_parser(name, help=help_text, description=help_text)
         cmd.add_argument("csv", nargs="?", default="", metavar="CAPTURE.csv",
@@ -425,14 +465,27 @@ def build_parser() -> argparse.ArgumentParser:
     _add_html_args(cmd)
     add_filter_arguments(cmd)
 
-    cmd = add("html", _cmd_html,
-              "Only the interactive HTML report (report.html) of every category.",
-              writes="run_dir")
-    cmd.add_argument("--lines", type=top_count, default=None, metavar="N",
-                     help="instances plotted when a category opens, highest average "
-                          "first (default 10; 0 = all)")
-    _add_html_args(cmd, flag=False)
-    add_filter_arguments(cmd)
+    def add_html_command(name, func, help_text):
+        cmd = add(name, func, help_text, writes="run_dir")
+        cmd.add_argument("--lines", type=top_count, default=None, metavar="N",
+                         help="instances plotted when a category opens, highest average "
+                              "first (default 10; 0 = all)")
+        _add_html_args(cmd, flag=False)
+        add_filter_arguments(cmd)
+        return cmd
+
+    add_html_command("html", _cmd_html,
+                     "Only the interactive HTML report (report.html) of every category.")
+
+    cmd = add_html_command("serve", _cmd_serve,
+                           "Write the interactive HTML report like `html`, then serve it "
+                           "over HTTP until Ctrl-C.")
+    group = cmd.add_argument_group("server (no authentication)")
+    group.add_argument("--host", default=serve.DEFAULT_HOST, metavar="H",
+                       help="address to listen on (default %(default)s, this machine only; "
+                            "0.0.0.0 = every interface)")
+    group.add_argument("--port", type=port_number, default=serve.DEFAULT_PORT, metavar="N",
+                       help="port to listen on (default %(default)s; 0 = any free port)")
 
     cmd = add("devices", _cmd_devices,
               "Stats and charts for every latency, IOPS and throughput counter of physical disks.",
@@ -494,7 +547,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.command not in ("describe", "stats", "all", "category", "devices", "iops",
-                                "html"):
+                                "html", "serve"):
             lib.check_input_file(args.csv)
         try:
             return args.func(args)
