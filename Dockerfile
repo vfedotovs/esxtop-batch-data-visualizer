@@ -26,7 +26,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Copy virtual environment from builder
 COPY --from=builder /opt/venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
+# /app/scripts provides the `esxtop-viz` command. It finds the code relative to
+# its own path, so it goes on PATH instead of being symlinked. It is last so
+# that the scripts cannot shadow a system command.
+ENV PATH="/opt/venv/bin:$PATH:/app/scripts"
 
 # Set matplotlib to use non-interactive backend, with a writable config dir
 # (the app user has no writable home, so the default ~/.config path fails)
@@ -46,7 +49,7 @@ COPY scripts/ scripts/
 COPY src/ src/
 
 # Make scripts executable
-RUN chmod +x scripts/*.sh
+RUN chmod +x scripts/*.sh scripts/esxtop-viz
 
 # Create the output directory owned by the app user. A named volume mounted
 # here inherits this ownership on first use.

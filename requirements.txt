@@ -1,13 +1,15 @@
 # Pinned for reproducible container builds.
 # Resolved against python:3.11-slim. To refresh:
 #   docker run --rm python:3.11-slim sh -c \
-#     'pip install -q matplotlib flask werkzeug gunicorn && pip freeze'
+#     'pip install -q matplotlib flask werkzeug gunicorn plotly && pip freeze'
 
 # Direct dependencies
 matplotlib==3.11.1
 flask==3.1.3
 werkzeug==3.1.8
 gunicorn==26.0.0
+# HTML report (`esxtop-viz html`); the [html] extra in pyproject.toml
+plotly==7.2.0
 
 # Transitive dependencies (pinned so builds are reproducible)
 blinker==1.9.0
@@ -19,6 +21,7 @@ itsdangerous==2.2.0
 Jinja2==3.1.6
 kiwisolver==1.5.0
 MarkupSafe==3.0.3
+narwhals==2.30.0
 numpy==2.4.6
 packaging==26.3
 pillow==12.3.0
