@@ -1,0 +1,50 @@
+# Interactive HTML report of one capture, served on http://localhost:8080
+#
+#   ESXTOP_CSV=/path/to/capture.csv docker compose -f docker-compose.report.yml up --build
+#
+# ESXTOP_REPORT_PORT changes the host port. This is a separate file, not a
+# profile in docker-compose.yml: Compose interpolates the whole file, so the
+# required ESXTOP_CSV would break a plain `docker compose up` of the upload UI.
+
+# Not the directory name, which is the project of docker-compose.yml: the two
+# can run side by side, and `down` on one leaves the other alone.
+name: esxtop-report
+
+services:
+  esxtop-report:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # The report is written again on every start, so it needs no volume.
+    command:
+      - esxtop-viz
+      - serve
+      - /data/capture.csv
+      - /tmp/esxtop_output/report
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+    # `serve` handles SIGTERM only once it is serving. As PID 1 it would ignore
+    # the signal while it writes the report, and `down` would wait for the kill.
+    init: true
+    ports:
+      # Loopback only: the server has no authentication, and the report
+      # contains VM and host names.
+      - "127.0.0.1:${ESXTOP_REPORT_PORT:-8080}:5000"
+    volumes:
+      # Long syntax, because the short one creates a directory on the host when
+      # the path is mistyped.
+      - type: bind
+        source: ${ESXTOP_CSV:?set it to the path of the capture, e.g. ESXTOP_CSV=/path/to/capture.csv}
+        target: /data/capture.csv
+        read_only: true
+        bind:
+          create_host_path: false
+    mem_limit: 2g
+    pids_limit: 256
+    # No restart policy: a capture that cannot be read would restart forever.
+    healthcheck:
+      # The test is the one of the image. It fails until the report is written,
+      # which can take minutes for a large capture.
+      start_period: 10m
