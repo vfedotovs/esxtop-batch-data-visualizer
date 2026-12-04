@@ -34,14 +34,21 @@ import os
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import (Callable, Dict, Iterable, Iterator, List, Optional, Sequence, TextIO,
-                    Tuple)
+from typing import (TYPE_CHECKING, Callable, Dict, Iterable, Iterator, List, Optional,
+                    Sequence, TextIO, Tuple)
 
 from . import describe as lib
 from . import report as layout
 from .extractor import NoSamplesError
 from .failures import STAGE_RENDER, FailureLog, discard_outputs
 from .load import CaptureLoad
+
+#: Failure-log label of the HTML report (#75); also the name of its index link.
+HTML_LABEL = "report.html"
+SUMMARY_INDEX = "index.md"
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .html_report import HtmlOptions
 
 
 @dataclass
@@ -152,6 +159,7 @@ class FullRunResult:
     failures: FailureLog = field(default_factory=FailureLog)
     categories: int = 0
     workers: int = 1
+    html: Optional[str] = None  # report.html, relative to the run directory (#75)
 
     @property
     def ok(self) -> bool:
@@ -254,7 +262,7 @@ def _unique(relative: str, taken: Dict[str, int]) -> str:
 
 
 def _job_tasks(job: Job, series, run_dir: str, top: int, lines: int, fmt: str,
-               figsize: Tuple[float, float]) -> List[Task]:
+               figsize: Tuple[float, float], collect=None) -> List[Task]:
     """The category chart plus the ``top`` per-instance charts for ``job``.
 
     Each task copies only the samples it plots, so the category's series can
@@ -268,6 +276,8 @@ def _job_tasks(job: Job, series, run_dir: str, top: int, lines: int, fmt: str,
         raise lib.DescribeError(f"no numeric samples for '{job.category}'; nothing to chart")
 
     timeline = list(series[drawable[0].column].timestamps())
+    if collect is not None:  # the HTML report (#75) takes what it needs now
+        collect(job, rows, timeline, series)
     taken: Dict[str, int] = {}
     chosen = drawable[:lines] if lines else drawable
     category_chart = os.path.join(job.chart_dir, layout.category_path(job.category, fmt))
@@ -292,6 +302,7 @@ def render_full_run(path: str, run_dir: str, out: TextIO, err: Optional[TextIO] 
                     workers: Optional[int] = None,
                     sources: Optional[Sequence[Callable[[str], List[Job]]]] = None,
                     charts: bool = True, color: bool = False,
+                    html: Optional["HtmlOptions"] = None, html_only: bool = False,
                     ) -> FullRunResult:
     """Chart every category into ``run_dir``; never raises for one bad category.
 
@@ -303,9 +314,15 @@ def render_full_run(path: str, run_dir: str, out: TextIO, err: Optional[TextIO] 
     ``sources`` replaces :data:`SOURCES`; with ``charts=False`` only the jobs'
     :attr:`Job.report` hooks run (the text of a ``--no-charts`` run).
 
+    ``html`` (:class:`html_report.HtmlOptions`) also writes the interactive
+    ``report.html`` (#75) from the same loads, jobs and filters; it needs
+    plotly and fails before any work when that is missing. ``html_only`` skips
+    the charts and the jobs' text hooks, so only that report is written.
+
     Raises:
         DescribeError: only for unusable input or options (no capture, bad
-            ``--size``, bad worker count); nothing is written then.
+            ``--size``, bad worker count, plotly missing for ``html``);
+            nothing is written then.
     """
     from .category import DEFAULT_LINES
     from .visualizer import resolve_figsize, resolve_output_format
@@ -319,10 +336,22 @@ def render_full_run(path: str, run_dir: str, out: TextIO, err: Optional[TextIO] 
         executor = executor or pool_executor(workers)
     except ValueError as error:
         raise lib.DescribeError(str(error)) from error
+    html_report = None
+    if html is not None:
+        from dataclasses import replace
+
+        from .html_report import HtmlReport, HtmlReportError
+
+        try:
+            html_report = HtmlReport(path, replace(html, top=top, lines=lines))
+        except HtmlReportError as error:
+            raise lib.DescribeError(str(error)) from error
+        if html_only:
+            charts = False
 
     result = FullRunResult()
     jobs = collect_jobs(path, select, sources)
-    if not charts:
+    if not charts and not html_report:
         jobs = [job for job in jobs if job.report is not None]
     result.categories = len(jobs)
     if not jobs:
@@ -333,6 +362,22 @@ def render_full_run(path: str, run_dir: str, out: TextIO, err: Optional[TextIO] 
     context = RunContext(path, run_dir, top, writer)
     if charts:
         out.write(f"\nCharting {len(jobs)} categories...\n")
+
+    def collect(job: Job, rows, timeline, series) -> None:
+        if html_report is not None:
+            html_report.add_category(job.category, job.kind, rows, timeline, series)
+
+    def write_html() -> None:
+        if html_report is None:
+            return
+        try:
+            result.html = html_report.write(run_dir)
+        except Exception as error:  # noqa: BLE001 - the PNG run is still good
+            result.failures.record(HTML_LABEL, error)
+            return
+        size = os.path.getsize(os.path.join(run_dir, result.html))
+        out.write(f"HTML report written: {result.html} ({size / 1e6:.1f} MB, "
+                  f"{len(html_report.categories)} categories)\n")
 
     def tasks() -> Iterator[Task]:
         for job in jobs:
@@ -346,11 +391,14 @@ def render_full_run(path: str, run_dir: str, out: TextIO, err: Optional[TextIO] 
                         writer.warn(f"Warning: no numeric samples for '{job.label}'; skipped.")
                         continue
                     raise lib.DescribeError(str(error)) from error
-                if job.report is not None and job.report(job, series, context) is False:
+                if (job.report is not None and not html_only
+                        and job.report(job, series, context) is False):
                     continue
-                if charts:
+                if charts or html_report:
                     batch = _job_tasks(job, series, run_dir, top, lines, image_format,
-                                       figsize)
+                                       figsize, collect=collect)
+                    if not charts:
+                        batch = []
             except Exception as error:  # noqa: BLE001 - log, skip, carry on (PM-3.11)
                 result.failures.record(job.label, error)
                 continue
@@ -362,7 +410,10 @@ def render_full_run(path: str, run_dir: str, out: TextIO, err: Optional[TextIO] 
     if not charts:
         for _task in tasks():
             pass
-        if os.path.isdir(run_dir):
+        write_html()
+        if html_only and not os.path.isfile(os.path.join(run_dir, SUMMARY_INDEX)):
+            pass  # a lone report.html; no index to refresh
+        elif os.path.isdir(run_dir):
             from .summary_index import write_summary_index
 
             write_summary_index(run_dir, path)
@@ -381,6 +432,7 @@ def render_full_run(path: str, run_dir: str, out: TextIO, err: Optional[TextIO] 
     result.workers = getattr(executor, "workers", 1)
 
     out.write(f"Charts written: {len(result.charts)} in {run_dir}\n")
+    write_html()
     if result.charts or os.path.isdir(run_dir):
         from .summary_index import write_summary_index
 
