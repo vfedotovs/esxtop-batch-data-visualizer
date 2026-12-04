@@ -126,8 +126,9 @@ def _cmd_all(args) -> int:
     # and skipped; the run still finishes and exits non-zero.
     result = render_full_run(args.csv, _run_dir(args), sys.stdout, sys.stderr,
                              top=args.top, lines=args.lines, fmt=args.fmt, size=args.size,
-                             width=args.width, height=args.height, load=_load(args))
-    return 1 if (status or not result.ok) else 0
+                             width=args.width, height=args.height, load=_load(args),
+                             workers=args.workers)
+    return 1 if status else result.failures.exit_code()
 
 
 def _cmd_list(args) -> int:
@@ -250,6 +251,9 @@ def build_parser() -> argparse.ArgumentParser:
                           "(default 10; 0 = all)")
     cmd.add_argument("--no-charts", action="store_true",
                      help="text stats only, no charts")
+    cmd.add_argument("--workers", type=int, default=None, metavar="N",
+                     help="chart worker processes (default: $ESXTOP_CHART_WORKERS, "
+                          "else min(4, CPUs); at most 16; 1 = draw in-process)")
 
     cmd = add("list", _cmd_list, "List header columns, or VM VMDK categories.")
     cmd.add_argument("--pattern", help="only columns whose header matches this regex")

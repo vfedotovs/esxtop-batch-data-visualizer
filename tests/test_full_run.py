@@ -18,6 +18,12 @@ PNG = b"\x89PNG\r\n\x1a\n"
 NO_PDISK = Path(REPO / "tests" / "fixtures" / "quickstart.csv")
 
 
+@pytest.fixture(autouse=True)
+def _in_process(monkeypatch):
+    # Monkeypatched renderers only apply in-process; the pool has its own test.
+    monkeypatch.setenv("ESXTOP_CHART_WORKERS", "1")
+
+
 @pytest.fixture
 def capture(tmp_path):
     # 2 VMs x (3 disks + rollup) x 7 counters (the rollup has only 2 of them).
@@ -113,8 +119,8 @@ def test_one_failing_category_is_skipped_summarised_and_exits_non_zero(
 
     captured = capsys.readouterr()
     assert rc == 1
-    assert "1 chart(s) failed and were skipped" in captured.err
-    assert "Reads/sec: renderer exploded" in captured.err
+    assert "Failure summary: 1 failure was skipped:" in captured.err
+    assert "Reads/sec [render]: renderer exploded" in captured.err
     # The failed category chart is absent (no empty file); everything else ran.
     assert not (run / "Reads_sec.png").exists()
     assert (run / "Writes_sec.png").exists()
@@ -144,7 +150,7 @@ def test_extraction_failure_skips_the_category(capture, tmp_path, capsys, monkey
 
     err = capsys.readouterr().err
     assert rc == 1
-    assert "Commands/sec: no samples parsed" in err
+    assert "Commands/sec [extract]: no samples parsed" in err
     assert not (run / "Commands_sec.png").exists()
     assert (run / "Writes_sec.png").exists()
 
@@ -173,6 +179,7 @@ def test_extension_points_select_executor_and_sources(capture, tmp_path, monkeyp
     batches = []
 
     def spy_executor(tasks):
+        tasks = list(tasks)
         batches.append([t.label for t in tasks])
         return fullrun.serial_executor(tasks)
 
@@ -233,3 +240,36 @@ def test_make_full_run_target_runs_the_cli(capture, tmp_path):
 
     assert proc.returncode == 0
     assert re.search(r"esxtop-viz all .*capture\.csv.* --format svg --size 8x4", proc.stdout)
+
+
+def test_worker_pool_draws_the_same_charts_as_in_process(capture, tmp_path, monkeypatch):
+    serial, pooled = tmp_path / "serial", tmp_path / "pooled"
+    one = render_full_run(str(capture), str(serial), io.StringIO(), top=2, workers=1)
+    monkeypatch.delenv("ESXTOP_CHART_WORKERS")
+    two = render_full_run(str(capture), str(pooled), io.StringIO(), top=2, workers=2)
+
+    assert one.ok and two.ok and two.workers == 2
+    assert sorted(one.charts) == sorted(two.charts)
+    assert sorted(str(p.relative_to(pooled)) for p in pooled.rglob("*.png")) == sorted(
+        str(p.relative_to(serial)) for p in serial.rglob("*.png"))
+    assert all(p.read_bytes().startswith(PNG) for p in pooled.rglob("*.png"))
+
+
+def test_worker_failure_is_logged_as_a_render_failure(capture, tmp_path):
+    def failing(tasks):
+        return [Outcome(t.label, error=fullrun._RenderError("OSError: disk full"))
+                for t in tasks]
+
+    result = render_full_run(str(capture), str(tmp_path / "run"), io.StringIO(),
+                             top=0, executor=failing)
+
+    assert result.failures.exit_code() == 1
+    assert all(f.stage == "render" for f in result.failures.failures)
+
+
+def test_bad_worker_count_is_a_usage_error(capture, tmp_path, capsys):
+    rc = _all(capture, tmp_path / "run", "--workers", "0")
+
+    assert rc == 1
+    assert "workers" in capsys.readouterr().err
+    assert not list((tmp_path / "run").rglob("*.png"))

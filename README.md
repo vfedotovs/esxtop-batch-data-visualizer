@@ -264,6 +264,13 @@ images as for `category`. A category that fails to extract or render is logged a
 skipped, nothing is written for it, the rest of the run finishes, a failure summary
 goes to stderr and the exit status is 1.
 
+Charts are drawn by a bounded pool of `spawn` worker processes: `--workers N`, else
+`$ESXTOP_CHART_WORKERS`, else `min(4, CPUs)`, capped at 16 and at the number of
+charts; `--workers 1` draws in-process. Each job carries only the lines it plots,
+and at most two jobs per worker are in flight, so the pool adds a fixed memory cost
+(one matplotlib import per worker), not one per category. A worker that dies is
+replaced (up to 3 times) and its charts are reported as failures.
+
 ### One read of the capture per run
 
 Reading the CSV is the slow step, so each command reads it as few times as it

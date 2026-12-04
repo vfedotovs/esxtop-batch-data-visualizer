@@ -166,32 +166,14 @@ def test_pool_is_faster_than_serial_on_sleepy_jobs(tmp_path):
     assert parallel < serial
 
 
-def test_category_jobs_cover_every_category_and_match_category_files(tmp_path):
-    capture = synthetic_capture(tmp_path / "c.csv", vms=2, rows=30)
-    out = tmp_path / "out"
-    result = pool.render_category_charts(str(capture), str(out), workers=2)
-    assert result.ok
-    assert len(result.rendered) == 7  # one per VMDK counter in the fixture
-    assert sorted(os.listdir(out)) == sorted(os.path.basename(p) for p in result.rendered)
-
-
-def test_category_jobs_respect_a_category_filter(tmp_path):
-    capture = synthetic_capture(tmp_path / "c.csv", vms=2, rows=30)
-    result = pool.render_category_charts(
-        str(capture), str(tmp_path / "o"), workers=1, categories=["average millisec/write"])
-    assert len(result.rendered) == 1
-
-
-def test_cli_charts_exit_codes_and_workers(tmp_path, capsys):
+def test_full_run_draws_through_the_pool(tmp_path, capsys):
+    # The pool's only production caller is the full run (``esxtop-viz all``).
     capture = synthetic_capture(tmp_path / "c.csv", vms=1, rows=20)
-    out = tmp_path / "o"
-    assert main(["charts", str(capture), "-o", str(out), "--workers", "2",
+    run = tmp_path / "run"
+    assert main(["all", str(capture), str(run), "--no-color", "--workers", "2",
                  "--lines", "2"]) == 0
-    text = capsys.readouterr().out
-    assert "7 charts written" in text and "2 workers" in text and "0 failed" in text
-    assert main(["charts", str(capture), "-o", str(out), "--workers", "0"]) == 1
+    assert "Charts written:" in capsys.readouterr().out
+    assert all(p.read_bytes().startswith(PNG) for p in run.rglob("*.png"))
+    assert main(["all", str(capture), str(tmp_path / "r2"), "--no-color",
+                 "--workers", "0"]) == 1
     assert "1 or more" in capsys.readouterr().err
-
-
-def test_cli_charts_missing_file_fails_cleanly(tmp_path, capsys):
-    assert main(["charts", str(tmp_path / "nope.csv"), "-o", str(tmp_path)]) != 0

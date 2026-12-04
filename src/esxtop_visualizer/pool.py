@@ -37,8 +37,6 @@ from types import SimpleNamespace
 from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
 
 from . import describe as lib
-from .load import CaptureLoad
-from .report import safe_component
 
 WORKERS_ENV = "ESXTOP_CHART_WORKERS"
 #: Pool size when nothing is configured: enough to use a few cores, few enough
@@ -269,69 +267,3 @@ def _restart(pool, size, restarts, result, record, pending, extra_name, source):
             record(JobFailure(name, "not drawn: the worker pool kept losing its processes"))
         return pool, restarts
     return _make_pool(size), restarts
-
-
-def category_jobs(path: str, output_dir: str, categories: Optional[Sequence[str]] = None,
-                  lines: Optional[int] = None, fmt: Optional[str] = None,
-                  size: Optional[str] = None, width: Optional[float] = None,
-                  height: Optional[float] = None,
-                  load: Optional[CaptureLoad] = None) -> Iterator[Union[ChartJob, JobFailure]]:
-    """Lazily prepare one :class:`ChartJob` per category of ``path``.
-
-    The capture is read through one shared :class:`CaptureLoad`; each category's
-    series are reduced to the plotted lines before the next category is read,
-    so only a few small payloads are alive at a time. A category that cannot be
-    prepared (no samples, a load error) comes out as a :class:`JobFailure`.
-    Bad options (``lines``, ``fmt``, ``size``) raise
-    :class:`describe.DescribeError` when the first item is requested.
-    """
-    from .category import DEFAULT_LINES
-    from .visualizer import resolve_figsize, resolve_output_format
-
-    lines = DEFAULT_LINES if lines is None else lines
-    if lines < 0:
-        raise lib.DescribeError("the number of chart lines must be 0 or more")
-    try:
-        image_format = resolve_output_format(None, fmt)
-        figsize = resolve_figsize(size=size, width=width, height=height)
-    except ValueError as error:
-        raise lib.DescribeError(str(error)) from error
-    lib.check_input_file(path)
-    capture = load or CaptureLoad(path)
-    available = lib.vm_counter_columns(path)
-    if categories is not None:
-        wanted = {c.lower() for c in categories}
-        available = [(c, p) for c, p in available if c.lower() in wanted]
-
-    for counter, pairs in available:
-        try:
-            columns = [column for column, _instance in pairs]
-            series = capture.get(columns)
-            rows = lib._rows(series, dict(pairs), "unknown_vmdk")
-            drawable = sorted((r for r in rows if r.average is not None),
-                              key=lambda r: r.average, reverse=True)
-            if not drawable:
-                yield JobFailure(counter, f"no numeric samples for '{counter}'")
-                continue
-            chosen = drawable[:lines] if lines else drawable
-            first = series[chosen[0].column]
-            yield ChartJob(
-                name=counter,
-                path=os.path.join(output_dir, safe_component(counter) + "." + image_format),
-                counter=counter, rows=chosen, timeline=list(first.timestamps()),
-                values=[series[r.column].values() for r in chosen],
-                total=len(drawable), fmt=image_format, figsize=figsize)
-        except Exception as error:  # noqa: BLE001 - one category must not stop the run
-            yield JobFailure(counter, _describe(error))
-        finally:
-            series = rows = drawable = chosen = first = None
-
-
-def render_category_charts(path: str, output_dir: str, workers: Optional[int] = None,
-                           **options) -> PoolResult:
-    """Chart every VM VMDK category of ``path`` into ``output_dir``, in parallel.
-
-    ``options`` are those of :func:`category_jobs` (``categories``, ``lines``,
-    ``fmt``, ``size``, ``width``, ``height``, ``load``).
-    """
-    return render_charts(category_jobs(path, output_dir, **options), workers=workers)
