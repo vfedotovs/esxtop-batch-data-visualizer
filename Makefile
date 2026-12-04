@@ -7,6 +7,10 @@ CSV ?= $(CSV_FILE)
 # Where the host capture appears inside the container, and the tag built for it.
 CONTAINER_CSV = /data/capture.csv
 IMAGE ?= esxtop-analyzer:local
+# Host directory that `make docker-html` writes report.html to.
+REPORT_DIR ?= report
+# Host port of `make docker-serve`, on 127.0.0.1 only.
+PORT ?= 8080
 COL_ID ?= 51446
 SEARCH_PATTERN ?= scsi.*Write
 DATA_FILE = $(basename $(CSV_FILE))_col_$(COL_ID).data
@@ -30,7 +34,7 @@ OUT_DIR ?= .
 VENV_DIR = .venv
 PYTHON = $(VENV_DIR)/bin/python3
 
-.PHONY: help category describe describe-pdisk docker-stats summarize find-column extract plot plot-save all full-run clean venv clean-venv
+.PHONY: help category describe describe-pdisk docker-stats docker-html docker-serve summarize find-column extract plot plot-save all full-run clean venv clean-venv
 
 # Default target
 help:
@@ -48,6 +52,9 @@ help:
 	@echo "  make full-run CSV_FILE=<file> [RUN_DIR=<dir>] [FORMAT=png|svg] [WIDTH=<n> HEIGHT=<n>|SIZE=WxH]"
 	@echo "                                              - Stats and a chart for every category; failures are skipped, exit 1"
 	@echo "  make docker-stats CSV=<file>               - VM VMDK text stats, in the container"
+	@echo "  make docker-html CSV=<file> [REPORT_DIR=<dir>]"
+	@echo "                                              - Interactive report.html in REPORT_DIR, from the container"
+	@echo "  make docker-serve CSV=<file> [PORT=<n>]    - Interactive report on http://localhost:PORT, until Ctrl-C"
 	@echo "  make summarize CSV_FILE=<file>             - Summarize categories and counters"
 	@echo "  make find-column CSV_FILE=<file> SEARCH_PATTERN=<pattern>"
 	@echo "                                              - Find column index by pattern"
@@ -74,6 +81,8 @@ help:
 	@echo "  CSV_FILE=$(CSV_FILE)"
 	@echo "  CSV=$(CSV)"
 	@echo "  IMAGE=$(IMAGE)"
+	@echo "  REPORT_DIR=$(REPORT_DIR)"
+	@echo "  PORT=$(PORT)"
 	@echo "  COL_ID=$(COL_ID)"
 	@echo "  SEARCH_PATTERN=$(SEARCH_PATTERN)"
 	@echo "  DATA_FILE=$(DATA_FILE)"
@@ -154,6 +163,63 @@ docker-stats:
 		-w /tmp/esxtop_output \
 		$(IMAGE) \
 		bash /app/scripts/describe_extop_web.sh $(CONTAINER_CSV)
+
+# Shell code shared by docker-html and docker-serve: sets csv to the absolute
+# path of the capture and data to its path in the container, which keeps the
+# file name because the report title shows it. This is done in the shell because
+# $(abspath) and $(notdir) split a path at its spaces. The recipes use --mount
+# because -v splits a path at its colons, as in a name with a time of day.
+RESOLVE_CSV = csv="$(CSV)"; \
+	case "$$csv" in /*) ;; *) csv="$$PWD/$$csv" ;; esac; \
+	data="/data/$$(basename "$$csv")"
+
+# Write the interactive report of a capture to REPORT_DIR/report.html.
+#
+# The container runs as the host user, so on Linux the file belongs to whoever
+# ran make. REPORT_DIR is created here for the same reason.
+docker-html:
+	@test -f "$(CSV)" || { \
+		echo "Error: esxtop capture '$(CSV)' does not exist on the host." >&2; \
+		echo "Usage: make docker-html CSV=/path/to/$(CSV_FILE) [REPORT_DIR=report]" >&2; \
+		exit 1; \
+	}
+	docker build -t $(IMAGE) .
+	@mkdir -p -- "$(REPORT_DIR)"
+	@$(RESOLVE_CSV); \
+	out="$(REPORT_DIR)"; \
+	case "$$out" in /*) ;; *) out="$$PWD/$$out" ;; esac; \
+	docker run --rm \
+		--user "$$(id -u):$$(id -g)" \
+		--mount "type=bind,source=$$csv,target=$$data,readonly" \
+		--mount "type=bind,source=$$out,target=/report" \
+		$(IMAGE) \
+		esxtop-viz html "$$data" /report
+	@echo "Report: $(REPORT_DIR)/report.html"
+
+# Generate the interactive report in the container and serve it until Ctrl-C.
+#
+# The server has no authentication, so it is published on loopback only. It
+# listens on port 5000 in the container, where the image HEALTHCHECK looks.
+# --init: without it the command is PID 1, which ignores the SIGTERM of
+# `docker stop` while the report is still being generated (the server handles
+# it later). exec: a SIGTERM sent to make reaches docker, not a shell that
+# would leave the container running.
+docker-serve:
+	@test -f "$(CSV)" || { \
+		echo "Error: esxtop capture '$(CSV)' does not exist on the host." >&2; \
+		echo "Usage: make docker-serve CSV=/path/to/$(CSV_FILE) [PORT=8080]" >&2; \
+		exit 1; \
+	}
+	docker build -t $(IMAGE) .
+	@echo "Open http://localhost:$(PORT) once the report is generated (Ctrl-C to stop)."
+	@$(RESOLVE_CSV); \
+	exec docker run --rm --init \
+		--memory 2g \
+		--pids-limit 256 \
+		-p "127.0.0.1:$(PORT):5000" \
+		--mount "type=bind,source=$$csv,target=$$data,readonly" \
+		$(IMAGE) \
+		esxtop-viz serve "$$data" /tmp/esxtop_output/report --host 0.0.0.0 --port 5000
 
 # Summarize categories and counters
 summarize: venv
