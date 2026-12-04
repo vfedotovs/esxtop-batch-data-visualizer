@@ -131,8 +131,11 @@ Override `IMAGE=` to run a published tag instead of a locally built one.
 
 2. **Describe collected batch data** from CSV file
    ```sh
-   ./scripts/describe_extop.sh esxtop_batch_data.csv
+   ./scripts/describe_extop.sh esxtop_batch_data.csv          # or: make describe
    ```
+   The script is a thin wrapper around the `esxtop-viz` CLI below; add
+   `--yes` (or set `ESXTOP_NONINTERACTIVE=1`) to skip the prompt before the
+   latency tables.
 
 3. **List what the capture contains**, in a form other tools can consume
    ```sh
@@ -176,6 +179,28 @@ Override `IMAGE=` to run a published tag instead of a locally built one.
 
 ![Example of visualized data](visualisation_example.png)
 
+## Command Line (`esxtop-viz`)
+
+The describe reports, the web app and the Makefile targets all run one Python
+implementation (`esxtop_visualizer.describe`). Its CLI is installed as
+`esxtop-viz` by `pip install -e .`, and runs from a checkout as
+`./scripts/esxtop-viz` or `PYTHONPATH=src python3 -m esxtop_visualizer`:
+
+| Command | What it prints | Was |
+|---|---|---|
+| `esxtop-viz describe CAPTURE.csv [--yes]` | Capture summary, VM and VMDK lists, write and read latency tables | `scripts/describe_extop.sh` |
+| `esxtop-viz stats CAPTURE.csv` | MIN/AVG/MAX table for every VM VMDK counter in the header (the web report) | `scripts/describe_extop_web.sh` |
+| `esxtop-viz stats CAPTURE.csv --scope pdisk` | Physical disk (`naa.*`) driver read/write latency | `scripts/describe_physical_disk.sh` |
+| `esxtop-viz list CAPTURE.csv [--pattern RE] [--categories]` | Header columns, or `vm<TAB>vmdk<TAB>counter` categories | `scripts/find_column_idx.py` |
+| `esxtop-viz chart CAPTURE.csv COLUMN [--scale S]` | Extracts one column and saves `esxtop_col_N.png` | `extract` + `plot-save` |
+| `esxtop-viz all CAPTURE.csv` | `stats` for VMs, then for physical disks | web "both" |
+
+Every command that writes `col_*.data` files takes `--output-dir DIR`
+(default: the current directory). The three `scripts/describe_*.sh` scripts
+remain as one-line wrappers so existing commands and Makefile targets keep
+working; the original bash is kept for reference, and for the parity tests,
+in `legacy/bash/`.
+
 ## Library Usage
 
 The package can also be used as a Python library:
@@ -212,14 +237,19 @@ esxtop-batch-data-visualizer/
 │   ├── parser.py            # CSV parsing
 │   ├── extractor.py         # Data extraction
 │   ├── summary.py           # Capture overview (host, samples, time range)
+│   ├── describe.py          # Describe reports (console, web, physical disk)
+│   ├── cli.py               # esxtop-viz command line
 │   └── visualizer.py        # Plotting
 ├── scripts/                 # CLI tools
+│   ├── esxtop-viz           # Runs the CLI from a checkout
 │   ├── find_column_idx.py
 │   ├── extract_column.py
 │   ├── capture_overview.py  # Capture overview; --json for tools
 │   ├── visualize_data.py
-│   ├── describe_extop.sh
+│   ├── describe_extop.sh    # Thin wrappers around esxtop-viz
+│   ├── describe_extop_web.sh
 │   └── describe_physical_disk.sh
+├── legacy/bash/             # The old bash/awk reports (reference, parity tests)
 ├── templates/               # Web UI templates
 │   └── index.html
 ├── tests/                   # Test suite
