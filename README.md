@@ -283,6 +283,7 @@ esxtop-batch-data-visualizer/
 ├── src/esxtop_visualizer/   # Core library modules
 │   ├── parser.py            # CSV parsing
 │   ├── extractor.py         # Data extraction
+│   ├── reader.py            # Streaming, column-pruned CSV reader
 │   ├── summary.py           # Capture overview (host, samples, time range)
 │   ├── describe.py          # Describe reports (console, web, physical disk)
 │   ├── report.py            # Per-run output directory layout
@@ -301,6 +302,7 @@ esxtop-batch-data-visualizer/
 ├── templates/               # Web UI templates
 │   └── index.html
 ├── tests/                   # Test suite
+├── benchmarks/              # Capture generator, RSS/time measure, budgets
 ├── app.py                   # Flask web application
 ├── Dockerfile               # Docker build configuration
 ├── docker-compose.yml       # Docker Compose configuration
@@ -321,7 +323,15 @@ pytest tests/ -v
 
 # With coverage
 pytest tests/ --cov=esxtop_visualizer --cov-report=html
+
+# Nightly ~1 GB peak-RSS budget check (skipped by default)
+ESXTOP_NIGHTLY=1 pytest -m nightly -s
 ```
+
+Large captures: the reader streams the file and parses only the requested
+columns. Benchmarks, the memory budget and how to run them are in
+[benchmarks/README.md](benchmarks/README.md). Loads longer than a couple of
+seconds print a progress line on stderr (`ESXTOP_PROGRESS=0` turns it off).
 
 ### Installing in Development Mode
 
