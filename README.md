@@ -151,6 +151,7 @@ Override `IMAGE=` to run a published tag instead of a locally built one.
    ├── index.txt                          # files in this run
    ├── Average_MilliSec_Write.txt         # every instance, worst first (one per category)
    ├── <vm>/<vmdk>/<category>.txt         # the worst instances of each category
+   ├── <vm>/<vmdk>/Average_MilliSec_{Read,Write}.png  # per-VMDK latency charts (`all`, #50)
    ├── <vm>/rollup/<category>.txt         # a VM-level rollup instance
    └── devices/<device>/<category>.txt    # physical disks (describe_physical_disk.sh)
    ```
@@ -228,10 +229,12 @@ implementation (`esxtop_visualizer.describe`). Its CLI is installed as
 |---|---|---|
 | `esxtop-viz describe CAPTURE.csv [RUN_DIR] [--yes]` | Capture summary, VM and VMDK lists, write and read latency tables | `scripts/describe_extop.sh` |
 | `esxtop-viz stats CAPTURE.csv [RUN_DIR]` | MIN/AVG/MAX table for every VM VMDK counter in the header (the web report) | `scripts/describe_extop_web.sh` |
-| `esxtop-viz stats CAPTURE.csv [RUN_DIR] --scope pdisk` | Physical disk (`naa.*`) driver read/write latency | `scripts/describe_physical_disk.sh` |
+| `esxtop-viz stats CAPTURE.csv [RUN_DIR] --scope pdisk` | Physical disk (`naa.*`, `eui.*`, `t10.*`) driver read/write latency, MIN/AVG/MAX (set `ESXTOP_PDISK_PREFIXES=naa.,eui.,mpx.` to change the device prefixes; NVMe namespaces appear as `eui.*`/`t10.NVMe*`, and a `Physical Disk NVMe Device` category is accepted too; `mpx.*` is excluded by default) | `scripts/describe_physical_disk.sh` |
 | `esxtop-viz list CAPTURE.csv [--pattern RE] [--categories]` | Header columns, or `vm<TAB>vmdk<TAB>counter` categories | `scripts/find_column_idx.py` |
 | `esxtop-viz chart CAPTURE.csv COLUMN [--scale S] [--format png|svg] [--size WxH]` | Extracts one column and saves `esxtop_col_N.png` (or `.svg`). Min/max/avg reference lines are on by default (`--no-reference-lines` to hide). | `extract` + `plot-save` |
 | `esxtop-viz category CAPTURE.csv NAME [-o DIR] [--lines N] [--format png|svg] [--size WxH]` | One run: `NAME.png` (or `.svg`) chart with a counter-and-unit y-axis (top `N` instances, default 10; no min/max/avg lines, since those would be 3 per instance and hide the data) **and** the MIN/AVG/MAX table, printed and saved as `NAME.txt`. Unknown `NAME` exits 2 with the closest names and writes nothing | `make category CATEGORY=...` |
+| `esxtop-viz devices CAPTURE.csv [RUN_DIR] [--top N] [--lines N] [--format png|svg] [--size WxH]` | Full text and chart coverage for physical disks (`naa.*`, `eui.*`, `t10.*`, NVMe; `$ESXTOP_PDISK_PREFIXES`): for every latency (`MilliSec`), IOPS (`Commands/sec`, `Reads/sec`, `Writes/sec`) and throughput (`MBytes Read/sec`, `MBytes Written/sec`) counter in the capture, `devices/<category>.txt` + `.png` for all devices and `devices/<device>/<category>.txt` + `.png` for the `--top` busiest. Other prefixes (`mpx.*`) are reported as skipped. `all` writes the same files | n/a |
+| `esxtop-viz iops CAPTURE.csv [RUN_DIR] [--top N] [--lines N]` | Only the VMDK IOPS family (`Commands/sec`, `Reads/sec`, `Writes/sec` and aliases): tables, charts and a missing-counter note. `all` covers it too | n/a |
 | `esxtop-viz all CAPTURE.csv [RUN_DIR] [--no-charts] [--lines N] [--format png|svg] [--size WxH]` | Full run: `stats` for VMs, then for physical disks, then a chart for every VM VMDK category (`make full-run`). See [Full run](#full-run-esxtop-viz-all) | web "both" |
 
 `describe`, `stats` and `all` write the per-run directory described above
@@ -259,6 +262,13 @@ one per-run directory:
     <run_dir>/<vm>/rollup/<category>.txt / .png      the VM-level instance
 
 Every counter the capture carries is a category (latency, commands/s, MBytes/s ...).
+Physical disks get the same treatment for every latency, IOPS and throughput counter,
+under `devices/` (`devices/<category>.txt / .png`, `devices/<device>/<category>.txt / .png`),
+so a counter both have (`Commands/sec`) never overwrites the VMDK chart. Before the
+charts, `all` prints a coverage note: VMDKs that have only one latency direction,
+missing IOPS counters (`Commands/sec`, `Reads/sec`, `Writes/sec`), missing read or
+write throughput, and which physical disks are covered or skipped. A missing family is
+named, never silently left out.
 `--no-charts` gives the text only; `--format`, `--size`, `--width`/`--height` style the
 images as for `category`. A category that fails to extract or render is logged and
 skipped, nothing is written for it, the rest of the run finishes, a failure summary
@@ -398,6 +408,7 @@ This allows you to import the package from anywhere while making live edits.
 - [x] Docker containerization with web interface
 - [x] Physical Disk SCSI Device analysis (naa.*)
 - [x] VMDK Read/Write latency summary tables
+- [x] VMDK Read/Write IOPS (Commands/sec, Reads/sec, Writes/sec) stats and charts
 
 **Planned:**
 - [ ] Latency threshold alerting - Highlight VMDKs/devices exceeding thresholds (e.g., >20ms warning, >50ms critical) with color-coded output
@@ -405,7 +416,7 @@ This allows you to import the package from anywhere while making live edits.
 - [ ] CSV/JSON export of summary tables - Export latency summaries for Excel analysis or monitoring tool integration
 - [ ] Multi-file comparison - Compare metrics between two esxtop captures (before/after analysis)
 - [ ] Interactive HTML report - Generate standalone HTML with embedded Plotly charts for easy sharing
-- [ ] IOPS/throughput analysis - Add Commands/sec and KB/sec metrics alongside latency
+- [ ] Throughput analysis - Add KB/sec / KBps metrics alongside latency and IOPS
 - [ ] REST API endpoints - Expand web interface with API for automation/CI integration
 - [ ] Support multiple column extraction and chart overlay
 - [ ] Expand test coverage with fixtures
