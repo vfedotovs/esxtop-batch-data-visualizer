@@ -35,6 +35,8 @@
 **/*.data
 **/*.png
 **/*_col_ids
+report/
+**/report.html
 
 # Meta files
 **/*.meta

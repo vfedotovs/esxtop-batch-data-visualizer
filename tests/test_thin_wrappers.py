@@ -1,10 +1,14 @@
-"""The shell left in scripts/ is a thin wrapper around the Python CLI."""
+"""The shell left in scripts/ is a thin wrapper around the Python CLI.
+
+docker_smoke.sh is exempt: it tests the Docker image and wraps no command.
+"""
 
 import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-SHELL = sorted((REPO / "scripts").glob("*.sh")) + [REPO / "scripts" / "esxtop-viz"]
+SHELL = [path for path in sorted((REPO / "scripts").glob("*.sh"))
+         if path.name != "docker_smoke.sh"] + [REPO / "scripts" / "esxtop-viz"]
 
 
 def code_lines(path):
