@@ -24,6 +24,10 @@ pdisk_avg_driver_ms_write__all_col_ids
 # Per-run output directories of the describe scripts
 *_report_*/
 
+# Scratch files written by the agentic-dev pipeline (Stage 2/3). Never commit
+# them, and never count them as app changes in the Stage 2 scope check.
+.agent/
+
 # Python packaging
 *.egg-info/
 dist/
