@@ -103,7 +103,7 @@ def test_vm_stats_report_returns_tables_and_writes_only_to_run_dir(tmp_path, mon
         "Category: Average MilliSec/Write\nInstance: VM0:scsi0:0\nColumn: 10\n"
         "Min: 10.0000\nAvg: 10.3750\nMax: 10.7500\nSamples: 4\n")
     assert not list(out_dir.rglob("col_*"))
-    assert buffer.getvalue().endswith(f"\nResults written to {out_dir} (14 files)\n")
+    assert buffer.getvalue().endswith(f"\nResults written to {out_dir} (15 files)\n")
     assert "\x1b[" not in buffer.getvalue()
     assert "Found 5 VM VMDK stat categories." in buffer.getvalue()
 

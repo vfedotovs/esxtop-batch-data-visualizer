@@ -440,9 +440,10 @@ def test_report_top_is_configurable(tmp_path):
                env={"ESXTOP_REPORT_TOP": "1"}).returncode == 0
     assert run(["bash", WEB, csv_path, everything], tmp_path,
                env={"ESXTOP_REPORT_TOP": "0"}).returncode == 0
-    # 3 counters: one table + one instance each, vs. every instance (40 per counter).
-    assert len(files_under(small)) == 1 + 3 + 3
-    assert len(files_under(everything)) == 1 + 3 + 3 * 40
+    # 3 counters: index.txt + index.md + one table + one instance each,
+    # vs. every instance (40 per counter).
+    assert len(files_under(small)) == 2 + 3 + 3
+    assert len(files_under(everything)) == 2 + 3 + 3 * 40
 
 
 @needs_bash

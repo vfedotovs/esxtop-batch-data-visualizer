@@ -24,7 +24,7 @@ def test_describe_yes_skips_the_prompt(tmp_path, capsys, monkeypatch):
     out = capsys.readouterr().out
     assert rc == 0
     assert "SCSI Read Latency Summary (Average MilliSec/Read)" in out
-    assert out.endswith(f"\nResults written to {run_dir} (7 files)\n")
+    assert out.endswith(f"\nResults written to {run_dir} (8 files)\n")
     assert (run_dir / "VM0" / "scsi0_0" / "Average_MilliSec_Read.txt").exists()
     assert not list(tmp_path.rglob("col_*"))
 

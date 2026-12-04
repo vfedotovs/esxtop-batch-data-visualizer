@@ -71,7 +71,8 @@ def test_charts_use_the_per_run_layout_and_no_stray_files(capture, tmp_path):
     _all(capture, run)
 
     assert not list(tmp_path.rglob("col_*"))
-    assert {p.suffix for p in run.rglob("*") if p.is_file()} == {".txt", ".png"}
+    # .md: the Markdown summary index (#54).
+    assert {p.suffix for p in run.rglob("*") if p.is_file()} == {".txt", ".png", ".md"}
     assert not list(tmp_path.glob("*.png"))
 
 

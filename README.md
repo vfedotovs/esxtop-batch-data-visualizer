@@ -148,6 +148,7 @@ Override `IMAGE=` to run a published tag instead of a locally built one.
    leaves a few hundred:
    ```
    run_dir/
+   ├── index.md                           # summary: min/avg/max table and links
    ├── index.txt                          # files in this run
    ├── Average_MilliSec_Write.txt         # every instance, worst first (one per category)
    ├── <vm>/<vmdk>/<category>.txt         # the worst instances of each category
@@ -274,12 +275,41 @@ images as for `category`. A category that fails to extract or render is logged a
 skipped, nothing is written for it, the rest of the run finishes, a failure summary
 goes to stderr and the exit status is 1.
 
+`--only KIND=PATTERN` / `--exclude KIND=PATTERN` (`KIND` is `vm`, `vmdk`, `device` or
+`category`; globs, case-insensitive, repeatable) restrict the whole run -- tables,
+charts and device files -- to a subset, e.g.
+`esxtop-viz all cap.csv run --only vm=web01 --only category='*MilliSec*'`. A filter that
+matches nothing exits 2 with the closest names. `index.md` at the root of the run
+directory links every chart (VMDK and `devices/`) and stats block and rolls
+min/avg/max (and p50/p95/p99 with `--percentiles`) up per category.
+
 Charts are drawn by a bounded pool of `spawn` worker processes: `--workers N`, else
 `$ESXTOP_CHART_WORKERS`, else `min(4, CPUs)`, capped at 16 and at the number of
 charts; `--workers 1` draws in-process. Each job carries only the lines it plots,
 and at most two jobs per worker are in flight, so the pool adds a fixed memory cost
 (one matplotlib import per worker), not one per category. A worker that dies is
 replaced (up to 3 times) and its charts are reported as failures.
+
+### Percentiles, latency flags and CSV/JSON export
+
+`stats` and `all` print MIN/AVG/MAX by default. Three opt-in flags give the
+fuller view (virtual disks and physical disks alike):
+
+```bash
+esxtop-viz stats capture.csv run --scope both --percentiles   # COUNT, MIN, AVG, P50, P95, P99, MAX
+esxtop-viz stats capture.csv run --thresholds                 # + WARN/CRIT flags (> 20 ms / > 50 ms)
+esxtop-viz all   capture.csv run --warn-ms 10 --crit-ms 30 --threshold-stat p99
+esxtop-viz all   capture.csv run --export csv,json            # writes run/summary.csv and run/summary.json
+```
+
+Percentiles interpolate linearly between closest ranks (NumPy's default) over
+the numeric samples only. Flags apply to millisecond counters, compare
+`--threshold-stat` (`avg`, `p50`, `p95` default, `p99`, `max`) against the
+limits and mark a row `WARN !` or `CRIT !!` when it is *above* one. Any of
+`--thresholds`, `--warn-ms`, `--crit-ms` or `--export` implies `--percentiles`.
+`summary.csv` has one line per column (`scope,category,instance,column,count,min,
+avg,max,p50,p95,p99,flag`); `summary.json` holds `{"thresholds": ..., "rows": [...]}`
+with the same fields and `null` where a column has no numeric samples.
 
 ### One read of the capture per run
 
