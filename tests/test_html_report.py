@@ -275,3 +275,11 @@ def test_the_page_script_is_valid_javascript(capture, tmp_path):
                           capture_output=True, text=True)
 
     assert done.returncode == 0, done.stderr
+
+
+def test_report_hides_plotly_send_to_cloud(capture, tmp_path):
+    """plotly.js shows a "Share chart" button by default that posts the chart's
+    data (VM, VMDK and device names) to Plotly Cloud; the report must hide it."""
+    assert main(["html", str(capture), str(tmp_path / "run")]) == 0
+    text = (tmp_path / "run" / "report.html").read_text(encoding="utf-8")
+    assert "showSendToCloud:false" in text

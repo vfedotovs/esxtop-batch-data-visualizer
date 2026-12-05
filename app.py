@@ -55,14 +55,12 @@ HTML_REPORT_NAME = 'report.html'
 # switches categories and plots ticked rows under this header):
 #   allow-scripts    the page is built by its inline script and plotly.js
 #   allow-downloads  plotly's "Download plot as a png" mode-bar button
-#   allow-popups     new windows; the report itself opens none (it hides
-#                    plotly's logo link). Note that plotly.js 7's "Share
-#                    chart..." mode-bar button opens Plotly Cloud in a popup
-#                    and posts the chart's data to it after a confirm dialog;
-#                    without this token that popup is blocked. Popups stay
-#                    sandboxed (no allow-popups-to-escape-sandbox).
+#   No allow-popups: the report opens no windows. plotly.js's "Share chart"
+#   button would open Plotly Cloud and post the chart's data (names from the
+#   capture) to it; the report hides that button (showSendToCloud: false),
+#   and without this token such a popup would be blocked anyway.
 REPORT_HEADERS = {
-    'Content-Security-Policy': 'sandbox allow-scripts allow-popups allow-downloads',
+    'Content-Security-Policy': 'sandbox allow-scripts allow-downloads',
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'no-store',
 }

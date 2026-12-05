@@ -28,7 +28,7 @@ from esxtop_visualizer import fullrun  # noqa: E402
 from tests.describe_fixtures import synthetic_capture  # noqa: E402
 
 FIXTURE = REPO / "tests" / "fixtures" / "quickstart.csv"
-CSP = "sandbox allow-scripts allow-popups allow-downloads"
+CSP = "sandbox allow-scripts allow-downloads"
 
 
 @pytest.fixture
@@ -38,29 +38,6 @@ def output(tmp_path, monkeypatch):
     monkeypatch.setitem(web_app.app.config, "OUTPUT_FOLDER", str(folder))
     monkeypatch.setitem(web_app.app.config, "TESTING", True)
     return folder
-
-
-@pytest.fixture(autouse=True)
-def url_safe_output_dirs(monkeypatch):
-    """Keep only mkdtemp names that path_inside_root leaves unchanged.
-
-    secure_filename strips a leading or trailing "_" or "." from a random
-    mkdtemp name, so such an upload's /download and /report URLs miss its
-    directory (a separate fix changes how the directory is made). Retrying
-    here keeps these tests about the report, and does no harm once that is
-    fixed.
-    """
-    real = web_app.tempfile.mkdtemp
-
-    def mkdtemp(*args, **kwargs):
-        while True:
-            path = real(*args, **kwargs)
-            name = Path(path).name
-            if web_app.sanitize_basename(name) == name:
-                return path
-            Path(path).rmdir()
-
-    monkeypatch.setattr(web_app.tempfile, "mkdtemp", mkdtemp)
 
 
 @pytest.fixture
