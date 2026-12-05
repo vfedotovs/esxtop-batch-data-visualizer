@@ -72,7 +72,7 @@ def test_omitted_analysis_type_defaults_to_both(client, monkeypatch):
     test_client, _output = client
     seen = {}
 
-    def capture(csv_path, analysis_type, output_dir):
+    def capture(csv_path, analysis_type, output_dir, **_kwargs):
         seen['analysis_type'] = analysis_type
         return dict(OK_RESULT)
 

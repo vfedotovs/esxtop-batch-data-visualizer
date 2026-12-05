@@ -5,6 +5,7 @@ Provides a web interface to upload CSV files and run analysis.
 """
 
 import ast
+import io
 import os
 import secrets
 import sys
@@ -31,12 +32,40 @@ app.config['OUTPUT_RETENTION_HOURS'] = float(
 
 ALLOWED_EXTENSIONS = {'csv'}
 ALLOWED_ANALYSIS_TYPES = frozenset({'describe', 'describe-pdisk', 'both'})
+# The html_report form field: '1' also writes the interactive report, '0' (or
+# no field at all) does not, so API clients that never send it see no change.
+HTML_REPORT_VALUES = {'0': False, '1': True}
 
 # The describe reports write their results into this directory inside each
 # upload's output directory, in the same <vm>/<vmdk>/<category>.txt layout the
 # CLI uses (src/esxtop_visualizer/report.py). No per-column files are written.
 RUN_DIR_NAME = 'report'
 RESULT_EXTENSIONS = ('.png', '.txt')
+
+# The interactive report (`esxtop-viz html`) in the run directory, served
+# inline by /report/<output_dir> and not listed in 'files'. The same name as
+# esxtop_visualizer.html_report.REPORT_NAME, which is imported only when a
+# report is asked for.
+HTML_REPORT_NAME = 'report.html'
+
+# The report shows VM, VMDK and device names taken from the uploaded capture,
+# so it never runs with the app's origin: the CSP sandbox gives it an opaque
+# origin, which cannot read the app's cookies or call its routes as the app.
+# Each token re-allows one thing (checked in headless Chrome: the report draws,
+# switches categories and plots ticked rows under this header):
+#   allow-scripts    the page is built by its inline script and plotly.js
+#   allow-downloads  plotly's "Download plot as a png" mode-bar button
+#   allow-popups     new windows; the report itself opens none (it hides
+#                    plotly's logo link). Note that plotly.js 7's "Share
+#                    chart..." mode-bar button opens Plotly Cloud in a popup
+#                    and posts the chart's data to it after a confirm dialog;
+#                    without this token that popup is blocked. Popups stay
+#                    sandboxed (no allow-popups-to-escape-sandbox).
+REPORT_HEADERS = {
+    'Content-Security-Policy': 'sandbox allow-scripts allow-popups allow-downloads',
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'no-store',
+}
 
 # Reports run for each analysis_type, in order, with the heading shown above
 # each. 'both' runs every entry.
@@ -181,7 +210,78 @@ def list_result_files(output_dir, run_dir):
     return sorted(found)
 
 
-def run_analysis(csv_path, analysis_type, output_dir):
+class SharedLoad(CaptureLoad):
+    """A :class:`CaptureLoad` that keeps the ``held`` columns when released.
+
+    The describe reports hand each category back to the load once they have
+    read it, and the interactive report then reads most of the same columns.
+    While ``held`` lists them they stay cached, so the report takes them from
+    memory instead of parsing the capture a second time. ``held`` is cleared
+    before the report runs, which then frees each category as it goes.
+    """
+
+    def __init__(self, path):
+        super().__init__(path)
+        self.held = frozenset()
+
+    def release(self, columns):
+        super().release([c for c in columns if c not in self.held])
+
+
+def plan_html_report(load):
+    """
+    Plan the interactive report's columns on ``load`` and hold them.
+
+    Holding costs no memory when every planned column fits the load's budget
+    for one pass (any capture up to ~400 MB): that pass holds them all at once
+    anyway. A larger capture is not held, so memory stays within the budget,
+    and the report then reads the capture again.
+    """
+    from esxtop_visualizer.fullrun import collect_jobs
+
+    columns = {column for job in collect_jobs(load.path) for column, _ in job.pairs}
+    load.plan(sorted(columns))
+    if len(columns.union(load._planned)) <= load.max_cells // load.rows:
+        load.held = frozenset(columns)
+
+
+def html_report_unavailable():
+    """Why the interactive report cannot be built (plotly missing), or None."""
+    from esxtop_visualizer.html_report import HtmlReportError, require_plotly
+
+    try:
+        require_plotly()
+    except HtmlReportError as e:
+        return f'Interactive report: {e}'
+    return None
+
+
+def write_html_report(load, run_dir):
+    """
+    Write ``<run_dir>/report.html`` as ``esxtop-viz html`` does by default:
+    every VMDK category and physical disk counter, plotly.js inlined so the
+    page works offline. The series come from ``load``.
+
+    Returns ``(output, errors, written)``; never raises.
+    """
+    from esxtop_visualizer.fullrun import render_full_run
+    from esxtop_visualizer.html_report import HtmlOptions
+
+    load.held = frozenset()
+    out = io.StringIO()
+    try:
+        result = render_full_run(load.path, run_dir, out, io.StringIO(), load=load,
+                                 html=HtmlOptions(), html_only=True)
+    except Exception as e:  # DescribeError (unusable capture) or an unexpected bug
+        return out.getvalue(), [f'Interactive report: {e}'], False
+    errors = [f'Interactive report: {f.label}: {f.reason}' for f in result.failures.failures]
+    if result.html is None and not errors:
+        errors.append('Interactive report: nothing to report, no VMDK or physical '
+                      'disk counters in this capture')
+    return out.getvalue(), errors, result.html is not None
+
+
+def run_analysis(csv_path, analysis_type, output_dir, html_report=False):
     """
     Run the describe reports on an uploaded capture, in-process.
 
@@ -194,26 +294,43 @@ def run_analysis(csv_path, analysis_type, output_dir):
         csv_path: Path to the uploaded CSV file
         analysis_type: 'describe', 'describe-pdisk', or 'both'
         output_dir: Directory for output files
+        html_report: also write the interactive ``report/report.html`` (any
+            analysis_type), from the same capture load as the describe reports
 
     Returns:
         dict with 'output' (text), 'success' (bool), 'files' (list of generated
-        files) and 'errors' (list of error messages)
+        files), 'errors' (list of error messages) and 'report_url' (the
+        /report/<output_dir> URL of the interactive report, or None when none
+        was written)
     """
     results = {
         'output': '',
         'success': True,
         'files': [],
-        'errors': []
+        'errors': [],
+        'report_url': None,
     }
 
     run_dir = os.path.join(output_dir, RUN_DIR_NAME)
+    if html_report:
+        unavailable = html_report_unavailable()
+        if unavailable:
+            results['errors'].append(unavailable)
+            html_report = False
 
+    load = None
     try:
         # One load for every report of this upload: 'both' parses the capture
-        # once, not once per report and category.
+        # once, not once per report and category, and the interactive report
+        # reuses the series the describe reports read.
         wanted = [r for r, _title in ANALYSES if analysis_type in (r, 'both')]
-        load = CaptureLoad(str(csv_path))
+        load = SharedLoad(str(csv_path))
         plan_report_columns(load, wanted)
+        if html_report:
+            try:
+                plan_html_report(load)
+            except Exception:  # an unreadable header: the reports below say why
+                pass
         for report, title in ANALYSES:
             if analysis_type not in (report, 'both'):
                 continue
@@ -222,16 +339,21 @@ def run_analysis(csv_path, analysis_type, output_dir):
             results['output'] += result.output
             if not result.success:
                 results['errors'].append(result.error or f'Unknown error in {report}')
-
-        # Collect the run directory's results, as paths relative to the
-        # upload's output directory (what /download/<output_dir>/<path> takes).
-        results['files'] = list_result_files(output_dir, run_dir)
-
-        results['success'] = len(results['errors']) == 0
-
     except Exception as e:
-        results['success'] = False
         results['errors'].append(str(e))
+
+    # A describe failure does not stop the report: it covers every counter.
+    if html_report and load is not None:
+        output, errors, written = write_html_report(load, run_dir)
+        results['output'] += f"\n{'='*60}\nINTERACTIVE REPORT\n{'='*60}\n{output}"
+        results['errors'].extend(errors)
+        if written:
+            results['report_url'] = f'/report/{os.path.basename(output_dir)}'
+
+    # Collect the run directory's results, as paths relative to the upload's
+    # output directory (what /download/<output_dir>/<path> takes).
+    results['files'] = list_result_files(output_dir, run_dir)
+    results['success'] = len(results['errors']) == 0
 
     return results
 
@@ -269,6 +391,10 @@ def upload_file():
             'error': f'Invalid analysis_type. Allowed values: {allowed}'
         }), 400
 
+    html_report = HTML_REPORT_VALUES.get(request.form.get('html_report', '0'))
+    if html_report is None:
+        return jsonify({'error': 'Invalid html_report. Allowed values: 0, 1'}), 400
+
     # Create unique output directory for this analysis
     output_dir = new_output_dir(app.config['OUTPUT_FOLDER'])
 
@@ -279,7 +405,7 @@ def upload_file():
     file.save(str(csv_path))
 
     # Run analysis
-    results = run_analysis(csv_path, analysis_type, output_dir)
+    results = run_analysis(csv_path, analysis_type, output_dir, html_report=html_report)
 
     # Store output_dir in session or return it for file downloads
     results['output_dir'] = os.path.basename(output_dir)
@@ -302,6 +428,19 @@ def download_file(output_dir, filename):
     if file_path.is_file():
         return send_file(file_path, as_attachment=True)
     return jsonify({'error': 'File not found'}), 404
+
+
+@app.route('/report/<output_dir>')
+def report_page(output_dir):
+    """Show an upload's interactive report inline, sandboxed (REPORT_HEADERS)."""
+    file_path = path_inside_root(
+        app.config['OUTPUT_FOLDER'], output_dir, RUN_DIR_NAME, HTML_REPORT_NAME)
+    if file_path is None or not file_path.is_file():
+        return jsonify({'error': 'Report not found'}), 404
+    response = send_file(file_path, mimetype='text/html', as_attachment=False,
+                         conditional=False)
+    response.headers.update(REPORT_HEADERS)
+    return response
 
 
 @app.route('/health')
