@@ -6,8 +6,8 @@ Provides a web interface to upload CSV files and run analysis.
 
 import ast
 import os
+import secrets
 import sys
-import tempfile
 import shutil
 import time
 from pathlib import Path
@@ -91,22 +91,50 @@ def sanitize_basename(name):
 def path_inside_root(root, *parts):
     """
     Join ``parts`` under ``root`` and return the resolved Path if it stays
-    inside ``root``. Returns None on empty or unsafe components, or if the
-    resolved path would escape ``root``.
+    inside ``root``. Returns None on empty or unsafe components, on any
+    component sanitize_basename would change, or if the resolved path would
+    escape ``root``.
     """
     root = Path(root).resolve()
-    cleaned = []
     for part in parts:
-        safe = sanitize_basename(part)
-        if not safe:
+        # Strict: a component must already be in the form sanitize_basename
+        # leaves unchanged. Rewriting it instead ("_x_" -> "x") pointed
+        # requests at a different file or directory than the one asked for,
+        # which made uploads whose directory name ended in "_" undownloadable.
+        #
+        # This rejects nothing the app lists: every result name comes from
+        # report.safe_component, which keeps only A-Za-z0-9._- and strips
+        # leading/trailing "." and "_" -- exactly what secure_filename leaves
+        # alone (tests/test_per_run_output_dir.py locks that), so names such
+        # as "naa.6005", "a..b" or "VM-01_x" pass. Output directory names are
+        # hex (new_output_dir) and the upload is saved under its sanitised
+        # name. "..", ".", "", separators and absolute paths all still fail.
+        if not part or sanitize_basename(part) != part:
             return None
-        cleaned.append(safe)
-    candidate = root.joinpath(*cleaned).resolve()
+    candidate = root.joinpath(*parts).resolve()
     try:
         candidate.relative_to(root)
     except ValueError:
         return None
     return candidate
+
+
+def new_output_dir(parent):
+    """
+    Create and return a fresh, private (0700) analysis directory under ``parent``.
+
+    The name is 32 hex characters, which sanitize_basename leaves unchanged, so
+    /download/<output_dir>/... finds it. tempfile.mkdtemp names may end in "_",
+    which secure_filename strips, so about 1 upload in 37 could not be
+    downloaded.
+    """
+    while True:
+        path = os.path.join(parent, secrets.token_hex(16))
+        try:
+            os.mkdir(path, 0o700)
+        except FileExistsError:
+            continue
+        return path
 
 
 def ensure_dirs():
@@ -242,7 +270,7 @@ def upload_file():
         }), 400
 
     # Create unique output directory for this analysis
-    output_dir = tempfile.mkdtemp(dir=app.config['OUTPUT_FOLDER'])
+    output_dir = new_output_dir(app.config['OUTPUT_FOLDER'])
 
     csv_path = path_inside_root(output_dir, filename)
     if csv_path is None:
@@ -263,9 +291,10 @@ def upload_file():
 @app.route('/download/<output_dir>/<path:filename>')
 def download_file(output_dir, filename):
     """Download a generated file; ``filename`` may be nested (``report/VM1/...``)."""
-    # Security: every path component is reduced to the characters secure_filename
-    # keeps, so neither "..", an absolute path nor a separator survives, and the
-    # resolved path must stay inside the output folder (symlinks included).
+    # Security: every path component must be one secure_filename leaves
+    # unchanged (anything else is a 404, never rewritten), so neither "..", an
+    # absolute path nor a separator gets through, and the resolved path must
+    # stay inside the output folder (symlinks included).
     file_path = path_inside_root(
         app.config['OUTPUT_FOLDER'], output_dir, *filename.split('/'))
     if file_path is None:
