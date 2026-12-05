@@ -31,6 +31,8 @@
             --accent: #3498db;
             --accent-hover: #2980b9;
             --accent-soft: #e3f2fd;
+            /* Text on an accent-filled button. */
+            --on-accent: #ffffff;
             --success: #4caf50;
             --success-soft: #e8f5e9;
             --download: #27ae60;
@@ -56,6 +58,7 @@
                 --accent: #4aa3df;
                 --accent-hover: #6bb6e8;
                 --accent-soft: rgba(74, 163, 223, 0.16);
+                --on-accent: #0d1b26;
                 --success: #5cb860;
                 --success-soft: rgba(92, 184, 96, 0.16);
                 --download: #2e9e5b;
@@ -80,6 +83,7 @@
             --accent: #4aa3df;
             --accent-hover: #6bb6e8;
             --accent-soft: rgba(74, 163, 223, 0.16);
+            --on-accent: #0d1b26;
             --success: #5cb860;
             --success-soft: rgba(92, 184, 96, 0.16);
             --download: #2e9e5b;
@@ -178,8 +182,86 @@
             margin: 10px 0;
             cursor: pointer;
         }
-        .options input[type="radio"] {
+        .options input[type="radio"],
+        .options input[type="checkbox"] {
             margin-right: 10px;
+        }
+        .report-option {
+            margin-top: 15px;
+            padding-top: 10px;
+            border-top: 1px solid var(--border);
+        }
+        .report-link {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 10px 15px;
+            margin: 15px 0 5px;
+            padding: 15px 20px;
+            background: var(--accent-soft);
+            border: 1px solid var(--accent);
+            border-radius: 8px;
+        }
+        .report-link[hidden] {
+            display: none;
+        }
+        .report-button {
+            display: inline-block;
+            background: var(--accent);
+            color: var(--on-accent);
+            padding: 12px 28px;
+            /* Large bold text, so the button stays readable on the accent. */
+            font-size: 1.2em;
+            font-weight: bold;
+            text-decoration: none;
+            border-radius: 5px;
+            transition: background 0.3s;
+        }
+        .report-button:hover {
+            background: var(--accent-hover);
+        }
+        .report-button:focus-visible {
+            outline: 3px solid var(--heading);
+            outline-offset: 2px;
+        }
+        .report-note {
+            color: var(--muted);
+            font-size: 14px;
+        }
+        .upload-progress {
+            width: min(420px, 100%);
+            height: 14px;
+            margin: 5px auto 0;
+            display: block;
+            -webkit-appearance: none;
+            appearance: none;
+            border: none;
+            border-radius: 7px;
+            overflow: hidden;
+            background: var(--border);
+            color: var(--accent);
+        }
+        .upload-progress::-webkit-progress-bar {
+            background: var(--border);
+            border-radius: 7px;
+        }
+        .upload-progress::-webkit-progress-value {
+            background: var(--accent);
+            border-radius: 7px;
+            transition: width 0.2s;
+        }
+        .upload-progress::-moz-progress-bar {
+            background: var(--accent);
+            border-radius: 7px;
+        }
+        .upload-progress[hidden] {
+            display: none;
+        }
+        .loading-detail {
+            color: var(--muted);
+            font-size: 14px;
+            margin-top: 8px;
+            font-variant-numeric: tabular-nums;
         }
         #analyzeBtn {
             background: var(--accent);
@@ -348,6 +430,12 @@
                 <input type="radio" name="analysis" value="describe-pdisk">
                 <strong>Physical Disk Only</strong> - Physical Disk SCSI Device latency (naa.*)
             </label>
+            <div class="report-option">
+                <label for="htmlReport">
+                    <input type="checkbox" id="htmlReport" name="html_report" value="1" checked>
+                    <strong>Interactive HTML report</strong> - Charts with zoom and hover for every category, built with Plotly
+                </label>
+            </div>
         </div>
 
         <button id="analyzeBtn" disabled>Analyze</button>
@@ -355,15 +443,20 @@
 
     <div class="loading" id="loading">
         <div class="spinner"></div>
-        <p>Analyzing esxtop data... This may take a few minutes for large files.</p>
+        <!-- Only the phase is announced; the percentage changes too often for a live region. -->
+        <p id="loadingStatus" role="status" aria-live="polite">Uploading...</p>
+        <progress class="upload-progress" id="uploadProgress" max="100" value="0"
+                  aria-label="Upload progress"></progress>
+        <p class="loading-detail" id="loadingDetail"></p>
     </div>
 
     <div class="results container" id="results">
-        <h2>Analysis Results <span id="statusBadge"></span></h2>
+        <h2>Analysis Results <span id="statusBadge" aria-live="polite"></span></h2>
+        <div class="report-link" id="reportLinkBox" hidden></div>
         <div class="files-list" id="filesList"></div>
         <h3>Output:</h3>
         <div class="output" id="output"></div>
-        <div class="error" id="errorDiv" style="display: none;"></div>
+        <div class="error" id="errorDiv" role="alert" style="display: none;"></div>
     </div>
 
     <footer>
@@ -418,6 +511,11 @@
         const filesList = document.getElementById('filesList');
         const statusBadge = document.getElementById('statusBadge');
         const errorDiv = document.getElementById('errorDiv');
+        const htmlReport = document.getElementById('htmlReport');
+        const reportLinkBox = document.getElementById('reportLinkBox');
+        const loadingStatus = document.getElementById('loadingStatus');
+        const uploadProgress = document.getElementById('uploadProgress');
+        const loadingDetail = document.getElementById('loadingDetail');
 
         let selectedFile = null;
 
@@ -520,58 +618,175 @@
             filesList.innerHTML = html;
         }
 
+        // report_url comes from the server: it is only trusted as a same-origin
+        // path under /report/, and escaped like every other server string.
+        function isReportUrl(url) {
+            return typeof url === 'string' && url.startsWith('/report/');
+        }
+
+        function renderReportLink(url) {
+            if (!isReportUrl(url)) {
+                hideReportLink();
+                return;
+            }
+            // The report is sandboxed by its own CSP, so it opens in a new tab
+            // rather than in an iframe of this page.
+            reportLinkBox.innerHTML =
+                `<a class="report-button" href="${escapeHtml(url)}"
+                    target="_blank" rel="noopener"
+                    aria-describedby="reportNote">Open interactive report</a>
+                 <span class="report-note" id="reportNote">Charts with zoom and hover, opens in a new tab.</span>`;
+            reportLinkBox.hidden = false;
+        }
+
+        function hideReportLink() {
+            reportLinkBox.hidden = true;
+            reportLinkBox.innerHTML = '';
+        }
+
+        // --- Upload progress ---------------------------------------------
+        function showUploadProgress(loaded, total) {
+            if (total > 0) {
+                const percent = Math.min(100, Math.floor(loaded / total * 100));
+                uploadProgress.value = percent;
+                loadingDetail.textContent =
+                    `${percent}% (${formatSize(loaded)} of ${formatSize(total)})`;
+            } else {
+                // Size unknown: an indeterminate bar.
+                uploadProgress.removeAttribute('value');
+                loadingDetail.textContent = `${formatSize(loaded)} sent`;
+            }
+        }
+
+        function showAnalyzing() {
+            uploadProgress.hidden = true;
+            loadingStatus.textContent = 'Analyzing...';
+            loadingDetail.textContent =
+                'Upload complete. Analyzing esxtop data, this may take a few minutes for large files.';
+        }
+
+        function resetLoading(file) {
+            uploadProgress.hidden = false;
+            uploadProgress.value = 0;
+            loadingStatus.textContent = `Uploading ${file.name}...`;
+            loadingDetail.textContent = `0% (0 B of ${formatSize(file.size)})`;
+        }
+
+        // fetch() has no upload progress, so the upload uses XMLHttpRequest.
+        // Resolves with {status, statusText, text} or {failure: '<message>'};
+        // it never rejects.
+        function sendUpload(formData) {
+            return new Promise((resolve) => {
+                const xhr = new XMLHttpRequest();
+                xhr.open('POST', '/upload');
+                xhr.upload.addEventListener('progress', (e) => {
+                    showUploadProgress(e.loaded, e.lengthComputable ? e.total : 0);
+                });
+                // The request body is fully sent; the server is now working.
+                xhr.upload.addEventListener('load', showAnalyzing);
+                xhr.addEventListener('load', () => resolve({
+                    status: xhr.status,
+                    statusText: xhr.statusText,
+                    text: xhr.responseText
+                }));
+                xhr.addEventListener('error', () => resolve({
+                    failure: 'Failed to connect to server: the connection failed or was closed ' +
+                             'before a response arrived. A file over the server limit can cause this.'
+                }));
+                xhr.addEventListener('abort', () => resolve({
+                    failure: 'The upload was aborted.'
+                }));
+                xhr.addEventListener('timeout', () => resolve({
+                    failure: 'The server did not respond in time.'
+                }));
+                xhr.send(formData);
+            });
+        }
+
+        // A readable message for a response that is not the app's JSON: a 413
+        // page from Flask, or a 502/504 page from a proxy in front of it.
+        function describeHttpFailure(status, statusText) {
+            if (status === 413) {
+                return `The file is larger than the server accepts (HTTP ${status}).`;
+            }
+            if (status === 502 || status === 503 || status === 504) {
+                return `The server or a proxy in front of it did not return a result (HTTP ${status}). ` +
+                       'Large captures can take several minutes to analyze; the proxy may have ' +
+                       'timed out, or the server may have stopped. Try again, or try a smaller capture.';
+            }
+            const text = statusText ? ' ' + statusText : '';
+            return `Unexpected response from server (HTTP ${status}${text}).`;
+        }
+
+        // Returns the parsed JSON object, or {error: '<message>'}.
+        function parseUploadResponse(res) {
+            if (res.failure) return { error: res.failure };
+            let data = null;
+            try {
+                data = JSON.parse(res.text);
+            } catch (e) {
+                data = null;
+            }
+            if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+                return { error: describeHttpFailure(res.status, res.statusText) };
+            }
+            if ((res.status < 200 || res.status >= 300) && !data.error) {
+                return { error: describeHttpFailure(res.status, res.statusText) };
+            }
+            return data;
+        }
+
+        function showError(message) {
+            statusBadge.innerHTML = '<span class="error-badge">Error</span>';
+            errorDiv.style.display = 'block';
+            errorDiv.textContent = message;
+            output.textContent = '';
+            filesList.innerHTML = '';
+            hideReportLink();
+        }
+
         analyzeBtn.addEventListener('click', async () => {
             if (!selectedFile) return;
 
             const analysisType = document.querySelector('input[name="analysis"]:checked').value;
 
-            // Show loading
+            // Show loading; nothing from a previous run stays on screen.
+            resetLoading(selectedFile);
             loading.classList.add('visible');
             results.classList.remove('visible');
+            hideReportLink();
             analyzeBtn.disabled = true;
 
             const formData = new FormData();
             formData.append('file', selectedFile);
             formData.append('analysis_type', analysisType);
+            formData.append('html_report', htmlReport.checked ? '1' : '0');
 
-            try {
-                const response = await fetch('/upload', {
-                    method: 'POST',
-                    body: formData
-                });
+            const data = parseUploadResponse(await sendUpload(formData));
 
-                const data = await response.json();
+            loading.classList.remove('visible');
+            results.classList.add('visible');
 
-                loading.classList.remove('visible');
-                results.classList.add('visible');
-
-                if (data.error) {
-                    statusBadge.innerHTML = '<span class="error-badge">Error</span>';
-                    errorDiv.style.display = 'block';
-                    errorDiv.textContent = data.error;
-                    output.textContent = '';
+            if (data.error) {
+                showError(String(data.error));
+            } else {
+                if (data.success) {
+                    statusBadge.innerHTML = '<span class="success-badge">Success</span>';
+                    errorDiv.style.display = 'none';
                 } else {
-                    if (data.success) {
-                        statusBadge.innerHTML = '<span class="success-badge">Success</span>';
-                        errorDiv.style.display = 'none';
+                    statusBadge.innerHTML = '<span class="error-badge">Completed with errors</span>';
+                    if (Array.isArray(data.errors) && data.errors.length > 0) {
+                        errorDiv.style.display = 'block';
+                        errorDiv.textContent = data.errors.join('\n');
                     } else {
-                        statusBadge.innerHTML = '<span class="error-badge">Completed with errors</span>';
-                        if (data.errors && data.errors.length > 0) {
-                            errorDiv.style.display = 'block';
-                            errorDiv.textContent = data.errors.join('\n');
-                        }
+                        errorDiv.style.display = 'none';
                     }
-
-                    output.textContent = data.output || 'No output generated';
-
-                    renderFiles(data.files, data.output_dir);
                 }
-            } catch (err) {
-                loading.classList.remove('visible');
-                results.classList.add('visible');
-                statusBadge.innerHTML = '<span class="error-badge">Error</span>';
-                errorDiv.style.display = 'block';
-                errorDiv.textContent = 'Failed to connect to server: ' + err.message;
+
+                output.textContent = data.output || 'No output generated';
+
+                renderReportLink(data.report_url);
+                renderFiles(data.files, data.output_dir);
             }
 
             analyzeBtn.disabled = false;
