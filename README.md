@@ -98,8 +98,11 @@ For `docker run`, the equivalent flags are `-p 127.0.0.1:5000:5000`,
 `--memory 2g`, and `--pids-limit 256`.
 
 **Web Interface Features:**
-- Drag-and-drop CSV file upload (up to 500MB)
+- Drag-and-drop CSV file upload (up to 500MB), with upload progress
 - Select analysis type: VMDK only, Physical Disk only, or Both
+- Optional interactive HTML report (on by default): **Open interactive report**
+  opens it in a new tab, served from `/report/<id>` in a sandbox, so the page
+  cannot act as the app
 - View results directly in browser
 - Download generated data files
 
