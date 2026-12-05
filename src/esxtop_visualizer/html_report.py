@@ -320,7 +320,7 @@ function layout(c,title){return {title:{text:title,font:{size:14}},margin:{l:60,
   xaxis:{title:"Timestamp",type:"date"},yaxis:{title:c.ylabel,rangemode:"tozero"},
   hovermode:"closest",legend:{orientation:"h",y:-0.25}}}
 function draw(div,c,rows,title){
-  Plotly.react(div,rows.map(function(r){return trace(c,r)}),layout(c,title),{responsive:true,displaylogo:false});
+  Plotly.react(div,rows.map(function(r){return trace(c,r)}),layout(c,title),{responsive:true,displaylogo:false,showSendToCloud:false});
 }
 function lazyDraw(div,fn){
   if(!("IntersectionObserver" in window)){fn();return}

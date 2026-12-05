@@ -35,7 +35,7 @@ The easiest way to use this tool is via the Docker web interface.
 
 ```sh
 docker run -p 127.0.0.1:5000:5000 --memory 2g --pids-limit 256 \
-  vfedotovsdocker/esxtop-analyzer:2026.12.4
+  vfedotovsdocker/esxtop-analyzer:2026.12.6
 ```
 
 Published on Docker Hub as
@@ -45,7 +45,7 @@ architecture automatically.
 
 ```sh
 # Pin a version for reproducibility
-docker pull vfedotovsdocker/esxtop-analyzer:2026.12.4
+docker pull vfedotovsdocker/esxtop-analyzer:2026.12.6
 
 # Or track the newest build
 docker pull vfedotovsdocker/esxtop-analyzer:latest
@@ -56,7 +56,7 @@ To keep analysis output across container restarts, mount a volume:
 ```sh
 docker run -p 127.0.0.1:5000:5000 --memory 2g --pids-limit 256 \
   -v esxtop_output:/tmp/esxtop_output \
-  vfedotovsdocker/esxtop-analyzer:2026.12.4
+  vfedotovsdocker/esxtop-analyzer:2026.12.6
 ```
 
 #### Option 2: build from source
@@ -98,8 +98,11 @@ For `docker run`, the equivalent flags are `-p 127.0.0.1:5000:5000`,
 `--memory 2g`, and `--pids-limit 256`.
 
 **Web Interface Features:**
-- Drag-and-drop CSV file upload (up to 500MB)
+- Drag-and-drop CSV file upload (up to 500MB), with upload progress
 - Select analysis type: VMDK only, Physical Disk only, or Both
+- Optional interactive HTML report (on by default): **Open interactive report**
+  opens it in a new tab, served from `/report/<id>` in a sandbox, so the page
+  cannot act as the app
 - View results directly in browser
 - Download generated data files
 
@@ -119,7 +122,10 @@ docker-compose up -d --build
 ```
 
 The container serves the app with gunicorn and runs as the unprivileged user
-`esxtop` (uid 10001). Analysis output is written to the `esxtop_output` volume
+`esxtop` (uid 10001). Two threaded workers each analyse one upload at a time,
+so at most two analyses share the 2 GB memory limit and further uploads queue,
+while the page, downloads and `/health` keep answering; an analysis
+that runs longer than 10 minutes is ended (`gunicorn.conf.py`). Analysis output is written to the `esxtop_output` volume
 under `/tmp/esxtop_output`.
 
 ### Using Docker (Text Report, No Web UI)
@@ -155,8 +161,9 @@ Override `IMAGE=` to run a published tag instead of a locally built one.
 
 This generates the [interactive HTML report](#interactive-html-report) from a
 capture on the host, inside the container, and serves it to your browser. It
-needs no Python on the host. Use an image built from this checkout; the `make`
-targets and the Compose command below build it.
+needs no Python on the host. The published image has it from 2026.12.6 on;
+the `make` targets and the Compose command below build the image from this
+checkout instead.
 
 ```sh
 # Serve the report on http://localhost:8080; Ctrl-C stops it
@@ -170,13 +177,13 @@ make docker-html CSV=/path/to/capture.csv
 make docker-html CSV=/path/to/capture.csv REPORT_DIR=report-0155
 ```
 
-The same server with plain Docker:
+The same server with plain Docker and the published image, without a clone
+(or `docker build -t esxtop-analyzer .` and use `esxtop-analyzer` instead):
 
 ```sh
-docker build -t esxtop-analyzer .
 docker run --rm -p 127.0.0.1:8080:5000 --memory 2g --pids-limit 256 \
   -v /path/to/capture.csv:/data/capture.csv:ro \
-  esxtop-analyzer \
+  vfedotovsdocker/esxtop-analyzer:2026.12.6 \
   esxtop-viz serve /data/capture.csv /tmp/esxtop_output/report --host 0.0.0.0 --port 5000
 ```
 
