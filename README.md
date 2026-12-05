@@ -3,7 +3,73 @@ Visualize performance data from esxtop batch mode CSV exports. This tool extract
 
 ## Quick Start
 
-### Using the Makefile (Recommended)
+### Option 1: Docker, no clone (recommended)
+
+Run the published image and open the upload site in your browser:
+
+```sh
+docker run -d --name esxtop-analyzer -p 127.0.0.1:5000:5000 --memory 2g --pids-limit 256 \
+  -v esxtop_output:/tmp/esxtop_output \
+  vfedotovsdocker/esxtop-analyzer:2026.12.6
+```
+
+Open http://localhost:5000, drop an esxtop CSV on the page and click **Analyze**.
+With **Interactive HTML report** ticked (the default), **Open interactive report**
+shows every category as a chart with zoom and hover. Stop it with
+`docker rm -f esxtop-analyzer`; the `esxtop_output` volume keeps the results of
+the last 24 hours.
+
+The image is published on Docker Hub as
+[`vfedotovsdocker/esxtop-analyzer`](https://hub.docker.com/r/vfedotovsdocker/esxtop-analyzer)
+for `linux/amd64` and `linux/arm64`; Docker picks the matching one. Use a
+version tag such as `2026.12.6` to stay on one version, or `latest` for the
+newest:
+
+```sh
+docker pull vfedotovsdocker/esxtop-analyzer:2026.12.6
+docker pull vfedotovsdocker/esxtop-analyzer:latest
+```
+
+#### Which container do I need?
+
+One image, two commands. Each runs as its own container; they do not talk to
+each other, and each listens on port 5000 inside its container, published on a
+different host port.
+
+| Container | Command | Host port | Use it when |
+|---|---|---|---|
+| Upload site | the image's default | 5000 | Almost always: upload any capture in the browser, get the text results, the files and the interactive report |
+| Report server | `esxtop-viz serve` | 8080 | The capture is already on this machine and you do not want to upload it: for example larger than the 500 MB upload limit, or from a script. See [Using Docker (Interactive HTML Report)](#using-docker-interactive-html-report) |
+
+### Option 2: from a clone (`make up`)
+
+To build the image from the source, for example to try changes:
+
+```sh
+git clone https://github.com/vfedotovs/esxtop-batch-data-visualizer.git
+cd esxtop-batch-data-visualizer
+
+make up                                   # upload site on http://localhost:5000
+make up CSV=/path/to/capture.csv          # ... and that capture's report on http://localhost:8080
+make up CSV=/path/to/capture.csv PORT=9090
+make down                                 # stop both
+```
+
+`make up` builds the image, starts the containers in the background and returns
+once they are healthy. It runs these Compose commands, which you can also use
+directly:
+
+```sh
+docker compose up -d --build              # upload site (docker-compose.yml)
+ESXTOP_CSV=/path/to/capture.csv docker compose -f docker-compose.report.yml up -d --build
+docker compose logs -f                    # follow the upload site's log
+docker compose down
+```
+
+### Option 3: Python and the Makefile, no Docker
+
+For working on the code or scripting single columns. Needs
+[uv](https://docs.astral.sh/uv/):
 
 ```sh
 # Set up virtual environment (first time only)
@@ -27,50 +93,16 @@ make plot-save DATA_FILE=esxtop_batch_data_col_51446.data FORMAT=svg SIZE=12x6
 make plot-save DATA_FILE=esxtop_batch_data_col_51446.data REFLINES=0
 ```
 
-### Using Docker (Web Interface)
+### Web interface
 
-The easiest way to use this tool is via the Docker web interface.
-
-#### Option 1: pull the published image (no build required)
-
-```sh
-docker run -p 127.0.0.1:5000:5000 --memory 2g --pids-limit 256 \
-  vfedotovsdocker/esxtop-analyzer:2026.12.6
-```
-
-Published on Docker Hub as
-[`vfedotovsdocker/esxtop-analyzer`](https://hub.docker.com/r/vfedotovsdocker/esxtop-analyzer)
-for `linux/amd64` and `linux/arm64` — Docker selects the matching
-architecture automatically.
-
-```sh
-# Pin a version for reproducibility
-docker pull vfedotovsdocker/esxtop-analyzer:2026.12.6
-
-# Or track the newest build
-docker pull vfedotovsdocker/esxtop-analyzer:latest
-```
-
-To keep analysis output across container restarts, mount a volume:
-
-```sh
-docker run -p 127.0.0.1:5000:5000 --memory 2g --pids-limit 256 \
-  -v esxtop_output:/tmp/esxtop_output \
-  vfedotovsdocker/esxtop-analyzer:2026.12.6
-```
-
-#### Option 2: build from source
-
-```sh
-# Using docker-compose (recommended)
-docker-compose up -d
-
-# Or build and run manually
-docker build -t esxtop-analyzer .
-docker run -p 127.0.0.1:5000:5000 --memory 2g --pids-limit 256 esxtop-analyzer
-```
-
-Then open http://localhost:5000 in your browser.
+**Web Interface Features:**
+- Drag-and-drop CSV file upload (up to 500MB), with upload progress
+- Select analysis type: VMDK only, Physical Disk only, or Both
+- Optional interactive HTML report (on by default): **Open interactive report**
+  opens it in a new tab, served from `/report/<id>` in a sandbox, so the page
+  cannot act as the app
+- View results directly in browser
+- Download generated data files
 
 > **Note:** the web interface has no authentication and accepts uploads up to
 > 500MB. Bind it to localhost or run it on a trusted network — do not expose
@@ -97,36 +129,19 @@ services:
 For `docker run`, the equivalent flags are `-p 127.0.0.1:5000:5000`,
 `--memory 2g`, and `--pids-limit 256`.
 
-**Web Interface Features:**
-- Drag-and-drop CSV file upload (up to 500MB), with upload progress
-- Select analysis type: VMDK only, Physical Disk only, or Both
-- Optional interactive HTML report (on by default): **Open interactive report**
-  opens it in a new tab, served from `/report/<id>` in a sandbox, so the page
-  cannot act as the app
-- View results directly in browser
-- Download generated data files
-
-**Docker Commands:**
-```sh
-# Start the container
-docker-compose up -d
-
-# View logs
-docker-compose logs -f
-
-# Stop the container
-docker-compose down
-
-# Rebuild after changes
-docker-compose up -d --build
-```
-
 The container serves the app with gunicorn and runs as the unprivileged user
 `esxtop` (uid 10001). Two threaded workers each analyse one upload at a time,
 so at most two analyses share the 2 GB memory limit and further uploads queue,
 while the page, downloads and `/health` keep answering; an analysis
-that runs longer than 10 minutes is ended (`gunicorn.conf.py`). Analysis output is written to the `esxtop_output` volume
-under `/tmp/esxtop_output`.
+that runs longer than 10 minutes is ended (`gunicorn.conf.py`). Analysis output
+is written to the `esxtop_output` volume under `/tmp/esxtop_output`.
+
+**Container configuration:**
+
+| Environment variable | Default | Purpose |
+|---|---|---|
+| `ESXTOP_OUTPUT_RETENTION_HOURS` | `24` | Analysis directories older than this are deleted on each upload. Set to `0` to keep everything (the volume then grows unbounded). |
+| `ESXTOP_OUTPUT_FOLDER` | `/tmp/esxtop_output` | Where per-analysis output directories are created. |
 
 ### Using Docker (Text Report, No Web UI)
 
@@ -148,15 +163,6 @@ multi-gigabyte CSV costs no extra disk. The target runs entirely inside the
 container — no `make venv` and no host-side matplotlib install — and fails
 before starting the container if the CSV path does not exist.
 
-Override `IMAGE=` to run a published tag instead of a locally built one.
-
-**Container configuration:**
-
-| Environment variable | Default | Purpose |
-|---|---|---|
-| `ESXTOP_OUTPUT_RETENTION_HOURS` | `24` | Analysis directories older than this are deleted on each upload. Set to `0` to keep everything (the volume then grows unbounded). |
-| `ESXTOP_OUTPUT_FOLDER` | `/tmp/esxtop_output` | Where per-analysis output directories are created. |
-
 ### Using Docker (Interactive HTML Report)
 
 This generates the [interactive HTML report](#interactive-html-report) from a
@@ -168,6 +174,9 @@ checkout instead.
 ```sh
 # Serve the report on http://localhost:8080; Ctrl-C stops it
 make docker-serve CSV=/path/to/capture.csv
+
+# The same in the background, next to the upload site; `make down` stops both
+make up CSV=/path/to/capture.csv
 
 # On another host port
 make docker-serve CSV=/path/to/capture.csv PORT=9090
