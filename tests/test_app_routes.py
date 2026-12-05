@@ -79,7 +79,7 @@ def test_upload_with_fixture_csv_mocks_analysis(client, monkeypatch):
     test_client, output = client
     saved = {}
 
-    def fake_run_analysis(csv_path, analysis_type, output_dir):
+    def fake_run_analysis(csv_path, analysis_type, output_dir, **_kwargs):
         saved["csv_path"] = Path(csv_path)
         saved["analysis_type"] = analysis_type
         saved["output_dir"] = Path(output_dir)
@@ -146,7 +146,7 @@ def test_upload_then_download_round_trip(client, monkeypatch):
     """Upload a fixture, then download the artefact produced for that analysis."""
     test_client, _output = client
 
-    def fake_run_analysis(csv_path, analysis_type, output_dir):
+    def fake_run_analysis(csv_path, analysis_type, output_dir, **_kwargs):
         Path(output_dir, "esxtop_col_2.png").write_bytes(
             b"\x89PNG\r\n\x1a\n" + b"fake-png"
         )
