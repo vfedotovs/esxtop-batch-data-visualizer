@@ -64,14 +64,14 @@ RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin esxtop
 RUN mkdir -p /tmp/esxtop_output /tmp/matplotlib \
     && python -c "import argparse, csv, decimal, http.server, urllib.request, \
 concurrent.futures.process, multiprocessing.spawn, flask, gunicorn.app.wsgiapp, \
-gunicorn.glogging, gunicorn.workers.sync, matplotlib.pyplot, plotly.offline" \
+gunicorn.glogging, gunicorn.workers.gthread, matplotlib.pyplot, plotly.offline" \
     && chown -R esxtop:esxtop /tmp/esxtop_output /tmp/matplotlib
 
 # Create app directory
 WORKDIR /app
 
 # Copy application code
-COPY app.py .
+COPY gunicorn.conf.py app.py ./
 COPY templates/ templates/
 COPY scripts/ scripts/
 COPY src/ src/
@@ -79,7 +79,7 @@ COPY src/ src/
 # Make scripts executable, and compile the code to bytecode: the app user
 # cannot write __pycache__ under /app, so every process would compile it again.
 RUN chmod +x scripts/*.sh scripts/esxtop-viz \
-    && python -m compileall -q -j 0 app.py src
+    && python -m compileall -q -j 0 app.py gunicorn.conf.py src
 
 USER esxtop
 
@@ -91,14 +91,7 @@ EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --start-interval=1s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')" || exit 1
 
-# Run the application under gunicorn. The reports run in-process and write to
-# each upload's own directory by explicit path (no os.chdir), so requests do
-# not share state. The worker timeout bounds a long analysis.
-CMD ["gunicorn", \
-     "--bind", "0.0.0.0:5000", \
-     "--workers", "2", \
-     "--timeout", "600", \
-     "--graceful-timeout", "30", \
-     "--access-logfile", "-", \
-     "--error-logfile", "-", \
-     "app:app"]
+# Run the application under gunicorn; workers, threads and timeouts are in
+# gunicorn.conf.py. The reports run in-process and write to each upload's own
+# directory by explicit path (no os.chdir), so requests do not share state.
+CMD ["gunicorn", "--config", "/app/gunicorn.conf.py", "--bind", "0.0.0.0:5000", "app:app"]

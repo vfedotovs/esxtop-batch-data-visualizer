@@ -119,7 +119,10 @@ docker-compose up -d --build
 ```
 
 The container serves the app with gunicorn and runs as the unprivileged user
-`esxtop` (uid 10001). Analysis output is written to the `esxtop_output` volume
+`esxtop` (uid 10001). Two threaded workers each analyse one upload at a time,
+so at most two analyses share the 2 GB memory limit and further uploads queue,
+while the page, downloads and `/health` keep answering; an analysis
+that runs longer than 10 minutes is ended (`gunicorn.conf.py`). Analysis output is written to the `esxtop_output` volume
 under `/tmp/esxtop_output`.
 
 ### Using Docker (Text Report, No Web UI)
