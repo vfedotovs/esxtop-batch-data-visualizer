@@ -11,6 +11,8 @@ IMAGE ?= esxtop-analyzer:local
 REPORT_DIR ?= report
 # Host port of `make docker-serve`, on 127.0.0.1 only.
 PORT ?= 8080
+# Compose command of `make up` / `make down` (the v2 plugin by default).
+COMPOSE ?= docker compose
 COL_ID ?= 51446
 SEARCH_PATTERN ?= scsi.*Write
 DATA_FILE = $(basename $(CSV_FILE))_col_$(COL_ID).data
@@ -34,7 +36,7 @@ OUT_DIR ?= .
 VENV_DIR = .venv
 PYTHON = $(VENV_DIR)/bin/python3
 
-.PHONY: help category describe describe-pdisk docker-stats docker-html docker-serve summarize find-column extract plot plot-save all full-run clean venv clean-venv
+.PHONY: help category describe describe-pdisk docker-stats docker-html docker-serve up down summarize find-column extract plot plot-save all full-run clean venv clean-venv
 
 # Default target
 help:
@@ -55,6 +57,9 @@ help:
 	@echo "  make docker-html CSV=<file> [REPORT_DIR=<dir>]"
 	@echo "                                              - Interactive report.html in REPORT_DIR, from the container"
 	@echo "  make docker-serve CSV=<file> [PORT=<n>]    - Interactive report on http://localhost:PORT, until Ctrl-C"
+	@echo "  make up [CSV=<file>] [PORT=<n>]            - Upload site on http://localhost:5000, in the background;"
+	@echo "                                              with CSV also that capture's report on http://localhost:PORT"
+	@echo "  make down                                  - Stop what make up started"
 	@echo "  make summarize CSV_FILE=<file>             - Summarize categories and counters"
 	@echo "  make find-column CSV_FILE=<file> SEARCH_PATTERN=<pattern>"
 	@echo "                                              - Find column index by pattern"
@@ -220,6 +225,41 @@ docker-serve:
 		--mount "type=bind,source=$$csv,target=$$data,readonly" \
 		$(IMAGE) \
 		esxtop-viz serve "$$data" /tmp/esxtop_output/report --host 0.0.0.0 --port 5000
+
+# Start the upload site (docker-compose.yml) in the background, built from this
+# checkout, and wait until it is healthy. With CSV= on the command line (or in
+# the environment) also serve that capture's interactive report
+# (docker-compose.report.yml) on PORT. Both publish on 127.0.0.1 only. The
+# default CSV of the other targets does not start the report server, so a plain
+# `make up` needs no capture.
+ifneq ($(filter command line environment environment override,$(origin CSV)),)
+UP_REPORT = 1
+endif
+
+up:
+ifdef UP_REPORT
+	@test -f "$(CSV)" || { \
+		echo "Error: esxtop capture '$(CSV)' does not exist on the host." >&2; \
+		echo "Usage: make up [CSV=/path/to/$(CSV_FILE)] [PORT=8080]" >&2; \
+		exit 1; \
+	}
+endif
+	$(COMPOSE) up -d --build --wait
+	@echo "Upload site: http://localhost:5000"
+ifdef UP_REPORT
+	@csv="$(CSV)"; case "$$csv" in /*) ;; *) csv="$$PWD/$$csv" ;; esac; \
+	ESXTOP_CSV="$$csv" ESXTOP_REPORT_PORT="$(PORT)" \
+		$(COMPOSE) -f docker-compose.report.yml up -d --build --wait
+	@echo "Report of $(CSV): http://localhost:$(PORT)"
+endif
+	@echo "Stop with: make down"
+
+# Stop and remove the containers of `make up`. The report server is stopped too
+# when it runs; its compose file requires ESXTOP_CSV even for `down`, which
+# does not read the file, so any path will do.
+down:
+	$(COMPOSE) down
+	ESXTOP_CSV=/dev/null $(COMPOSE) -f docker-compose.report.yml down
 
 # Summarize categories and counters
 summarize: venv

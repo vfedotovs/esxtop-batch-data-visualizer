@@ -26,6 +26,9 @@ services:
       timeout: 10s
       retries: 3
       start_period: 10s
+      # Probe every second while starting, like the image, so `make up` (--wait)
+      # returns as soon as the site answers.
+      start_interval: 1s
 
 volumes:
   esxtop_output:
